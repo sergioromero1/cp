@@ -213,6 +213,7 @@ body.signed-in .user-chip { display: flex; }
 .stat-card.clickable { cursor: pointer; }
 .stat-card.warn { border-color: rgba(225,112,85,0.5); }
 .stat-card.active { border-color: var(--warn); background: rgba(225,112,85,0.08); }
+.stat-card.active[data-kpi="pipeline"] { border-color: var(--accent); background: rgba(108,92,231,0.1); }
 
 .stat-card .label {
   font-size: 0.75rem;

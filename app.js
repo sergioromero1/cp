@@ -27,7 +27,7 @@ let data = [];
 let sortCol = 'Fecha de envío';
 let sortAsc = false;
 let contextIdx = -1;
-let followUpFilter = false; // filtro especial: solo cotizaciones que requieren seguimiento
+let kpiFilter = '';         // filtro especial desde una tarjeta KPI: '' | clave de KPI_FILTERS
 let view = 'cotizaciones';  // 'cotizaciones' | 'cobros'
 let cobroFilter = '';       // '' | 'sin-cuentas' | 'por-remitir' | 'en-cobro' | 'cobrado'
 let modalPagos = [];        // copia de trabajo de los hitos en el modal
@@ -35,6 +35,12 @@ let payingPago = null;      // 'idx:pidx' del hito cuyo pago se está confirmand
 let cobroSort = 'pendientes'; // orden de la vista Cobros: 'pendientes' | 'adj-desc' | 'adj-asc' | 'saldo'
 
 const F_ADJ = 'Fecha de adjudicación';
+
+// Filtros que se activan al hacer clic en una tarjeta KPI (data-kpi="<clave>")
+const KPI_FILTERS = {
+  pipeline: { label: '📂 Pipeline abierto', test: d => ESTADOS_ACTIVOS.includes(d.Estado) },
+  followup: { label: '⚠ Requieren seguimiento', test: d => requiereSeguimiento(d) }
+};
 
 // ── DOM refs ──
 const $ = (s) => document.querySelector(s);
@@ -441,7 +447,7 @@ function renderStats() {
   const nPendientes = adjudicadas.filter(d => cobroResumen(d).estado !== 'cobrado').length;
 
   statsGrid.innerHTML = `
-    <div class="stat-card">
+    <div class="stat-card clickable ${kpiFilter === 'pipeline' ? 'active' : ''}" data-kpi="pipeline" title="Clic para ver estas cotizaciones">
       <div class="label">Pipeline Abierto</div>
       <div class="value accent">$${formatMoney(valorPipeline)}</div>
       <div class="sub">${abiertas.length} cotizaciones activas</div>
@@ -478,7 +484,7 @@ function renderStats() {
       <div class="value">${tasaExito}${tasaExito !== '—' ? '%' : ''}</div>
       <div class="sub">${adjudicadas.length} ganadas / ${perdidas.length} sin respuesta${desistidas.length ? ` · ${desistidas.length} desistidas` : ''}</div>
     </div>
-    <div class="stat-card clickable ${pendientes.length ? 'warn' : ''} ${followUpFilter ? 'active' : ''}" data-action="followup" title="Clic para filtrar">
+    <div class="stat-card clickable ${pendientes.length ? 'warn' : ''} ${kpiFilter === 'followup' ? 'active' : ''}" data-kpi="followup" title="Clic para filtrar">
       <div class="label">Req. Seguimiento</div>
       <div class="value ${pendientes.length ? 'alert' : ''}">${pendientes.length}</div>
       <div class="sub">sin contacto hace +${DIAS_ALERTA} días</div>
@@ -791,7 +797,7 @@ function getFiltered() {
   const tipo = $('#filter-tipo').value;
 
   let filtered = data.filter(d => {
-    if (followUpFilter && !requiereSeguimiento(d)) return false;
+    if (kpiFilter && !KPI_FILTERS[kpiFilter].test(d)) return false;
     if (estado && d.Estado !== estado) return false;
     if (fuente && d.Fuente !== fuente) return false;
     if (tipo && d.Tipo !== tipo) return false;
@@ -817,14 +823,14 @@ function getFiltered() {
 }
 
 function hasActiveFilters() {
-  return !!($('#search-input').value || $('#filter-estado').value || $('#filter-fuente').value || $('#filter-tipo').value || followUpFilter);
+  return !!($('#search-input').value || $('#filter-estado').value || $('#filter-fuente').value || $('#filter-tipo').value || kpiFilter);
 }
 
 function updateFilterUI() {
   const filtered = getFiltered();
   const valorTotal = filtered.reduce((s, d) => s + valor(d), 0);
-  $('#results-count').innerHTML = followUpFilter
-    ? `<span class="chip-followup">⚠ Requieren seguimiento <button id="chip-clear">✕</button></span> ${filtered.length} de ${data.length}`
+  $('#results-count').innerHTML = kpiFilter
+    ? `<span class="chip-followup">${KPI_FILTERS[kpiFilter].label} <button id="chip-clear">✕</button></span> ${filtered.length} de ${data.length}`
     : `Mostrando <strong>${filtered.length}</strong> de ${data.length} cotizaciones`;
   $('#results-value').textContent = valorTotal ? `$${formatMoney(valorTotal)} en este filtro` : '';
   $('#btn-clear-filters').style.display = hasActiveFilters() ? 'inline-flex' : 'none';
@@ -836,7 +842,7 @@ function updateFilterUI() {
   });
 
   const chipBtn = $('#chip-clear');
-  if (chipBtn) chipBtn.addEventListener('click', () => { followUpFilter = false; renderStats(); renderList(); });
+  if (chipBtn) chipBtn.addEventListener('click', () => { kpiFilter = ''; renderStats(); renderList(); });
 }
 
 // ─────────────────────────────────────────────
@@ -1352,7 +1358,8 @@ function bindEvents() {
 
   // KPI / banner
   statsGrid.addEventListener('click', e => {
-    if (e.target.closest('[data-action="followup"]')) { switchView('cotizaciones'); toggleFollowUpFilter(); return; }
+    const kpi = e.target.closest('[data-kpi]');
+    if (kpi) { switchView('cotizaciones'); toggleKpiFilter(kpi.dataset.kpi); return; }
     if (e.target.closest('[data-action="cobros"]')) switchView('cobros');
   });
   $('#alert-banner').addEventListener('click', e => {
@@ -1361,11 +1368,11 @@ function bindEvents() {
     const action = el.dataset.action;
     if (action === 'followup') {
       switchView('cotizaciones');
-      followUpFilter = true;
+      kpiFilter = 'followup';
       renderStats(); renderList(); scrollToTable();
     } else if (action === 'pordefinir') {
       switchView('cotizaciones');
-      followUpFilter = false;
+      kpiFilter = '';
       $('#filter-estado').value = 'Por definir';
       renderStats(); renderFunnel(); renderList(); scrollToTable();
     } else if (action === 'cobros-vencidos') {
@@ -1498,15 +1505,16 @@ function bindEvents() {
   });
 }
 
-function toggleFollowUpFilter() {
-  followUpFilter = !followUpFilter;
+// Clic en una tarjeta KPI: activa su filtro (o lo quita si ya estaba activo)
+function toggleKpiFilter(key) {
+  kpiFilter = kpiFilter === key ? '' : key;
   renderStats();
   renderList();
-  if (followUpFilter) scrollToTable();
+  if (kpiFilter) scrollToTable();
 }
 
 function clearFilters() {
-  followUpFilter = false;
+  kpiFilter = '';
   $('#search-input').value = '';
   $('#filter-estado').value = '';
   $('#filter-fuente').value = '';
