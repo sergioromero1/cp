@@ -293,7 +293,11 @@ function daysSince(str) {
   return Math.floor((Date.now() - d.getTime()) / 86400000);
 }
 
-function hoy() { return new Date().toISOString().slice(0, 10); }
+// Fecha local (no UTC): con toISOString, después de las 7 p. m. en Colombia salía la fecha de mañana
+function hoy() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 // Días entre dos fechas (str a → str b). null si falta alguna.
 function daysBetween(a, b) {
@@ -607,31 +611,56 @@ function renderCharts() {
   renderChartCartera();
 }
 
-// Evolución mensual: valor cotizado vs adjudicado por mes de envío
+// Fecha en que se envió la primera cuenta de cobro (total o parcial) de un proyecto
+function fechaPrimeraCuenta(d) {
+  const fechas = (d.Pagos || []).map(p => p.remitida || p.pagada).filter(f => parseDate(f)).sort();
+  return fechas[0] || '';
+}
+
+const MESES_GRAFICA = 8; // meses visibles con la tarjeta contraída
+let monthlyExpanded = false;
+
+// Evolución mensual: valor cotizado vs adjudicado por mes
 function renderChartMonthly() {
   const el = $('#chart-monthly');
+  // Cotizado va al mes de envío de la cotización; adjudicado al mes en que se envió la primera cuenta de cobro.
+  // Los adjudicados sin cuentas enviadas usan su fecha de adjudicación (o de envío, si no la tienen).
   const meses = {};
+  const mes = key => meses[key] || (meses[key] = { cotizado: 0, adjudicado: 0, n: 0, nAdj: 0, sinCuenta: 0 });
   data.forEach(d => {
-    const f = parseDate(d['Fecha de envío']);
-    if (!f) return;
-    const key = `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}`;
-    if (!meses[key]) meses[key] = { cotizado: 0, adjudicado: 0, n: 0 };
-    meses[key].cotizado += valor(d);
-    meses[key].n++;
-    if (d.Estado === 'Adjudicada') meses[key].adjudicado += valor(d);
+    const f = d['Fecha de envío'];
+    if (parseDate(f)) {
+      const m = mes(f.slice(0, 7));
+      m.cotizado += valor(d);
+      m.n++;
+    }
+    if (d.Estado === 'Adjudicada') {
+      const primera = fechaPrimeraCuenta(d);
+      const fecha = primera || fechaAdjudicacion(d).fecha;
+      if (!fecha) return;
+      const m = mes(fecha.slice(0, 7));
+      m.adjudicado += valor(d);
+      m.nAdj++;
+      if (!primera) m.sinCuenta++;
+    }
   });
 
-  const keys = Object.keys(meses).sort().slice(-8);
+  const todas = Object.keys(meses).sort();
+  const keys = monthlyExpanded ? todas : todas.slice(-MESES_GRAFICA);
+  const hint = $('#monthly-hint');
+  hint.textContent = monthlyExpanded ? '· clic para contraer'
+    : todas.length > MESES_GRAFICA ? `· clic para ver los ${todas.length} meses` : '· clic para ampliar';
   if (!keys.length) { el.innerHTML = '<div class="chart-empty">Sin datos de fechas</div>'; return; }
 
-  const max = Math.max(...keys.map(k => meses[k].cotizado), 1);
+  const max = Math.max(...keys.map(k => Math.max(meses[k].cotizado, meses[k].adjudicado)), 1);
   el.innerHTML = `
     <div class="bar-chart">
       ${keys.map(k => {
         const m = meses[k];
         const [y, mo] = k.split('-');
         const label = `${MESES[parseInt(mo) - 1]}${y.slice(2) !== String(new Date().getFullYear()).slice(2) ? ' ' + y.slice(2) : ''}`;
-        return `<div class="bar-group" title="${label}: cotizado $${formatMoney(m.cotizado)} · adjudicado $${formatMoney(m.adjudicado)} · ${m.n} cot.">
+        const nota = m.sinCuenta ? ` (${m.sinCuenta} aún sin cuenta de cobro enviada)` : '';
+        return `<div class="bar-group" title="${label}: cotizado $${formatMoney(m.cotizado)} en ${m.n} cot. · adjudicado $${formatMoney(m.adjudicado)} en ${m.nAdj} proy.${nota}">
           <div class="bars">
             <div class="bar bar-cotizado" style="height:${(m.cotizado / max) * 100}%"></div>
             <div class="bar bar-adjudicado" style="height:${(m.adjudicado / max) * 100}%"></div>
@@ -641,8 +670,8 @@ function renderChartMonthly() {
       }).join('')}
     </div>
     <div class="chart-legend">
-      <span><i style="background:var(--accent)"></i>Cotizado</span>
-      <span><i style="background:var(--adjudicada)"></i>Adjudicado</span>
+      <span><i style="background:var(--accent)"></i>Cotizado (envío de la cotización)</span>
+      <span><i style="background:var(--adjudicada)"></i>Adjudicado (envío de la 1.ª cuenta de cobro)</span>
     </div>`;
 }
 
@@ -931,12 +960,10 @@ function renderMobileCards() {
 // ─────────────────────────────────────────────
 //  Vista Cobros
 // ─────────────────────────────────────────────
-// Fecha de adjudicación registrada; si falta, se estima con la primera cuenta remitida o la fecha de envío
+// Fecha de adjudicación registrada; los proyectos anteriores a ese campo usan la fecha de envío
 function fechaAdjudicacion(d) {
   if (parseDate(d[F_ADJ])) return { fecha: d[F_ADJ], estimada: false };
-  const fechas = (d.Pagos || []).flatMap(p => [p.remitida, p.pagada]).filter(f => parseDate(f)).sort();
-  const fecha = fechas[0] || (parseDate(d['Fecha de envío']) ? d['Fecha de envío'] : '');
-  return { fecha, estimada: true };
+  return { fecha: parseDate(d['Fecha de envío']) ? d['Fecha de envío'] : '', estimada: true };
 }
 
 function ordenarCobros(lista) {
@@ -976,7 +1003,7 @@ function renderCobros() {
     const r = cobroResumen(d);
     const adj = fechaAdjudicacion(d);
     const adjHtml = adj.fecha
-      ? `<span class="cobro-adj ${adj.estimada ? 'estimada' : ''}" title="${adj.estimada ? 'Fecha estimada: registra la fecha de adjudicación en el proyecto' : 'Fecha de adjudicación'}">📅 ${adj.estimada ? '~' : ''}${formatDate(adj.fecha)}</span>`
+      ? `<span class="cobro-adj ${adj.estimada ? 'estimada' : ''}" title="${adj.estimada ? 'Sin fecha de adjudicación: se usa la fecha de envío' : 'Fecha de adjudicación'}">📅 ${adj.estimada ? '~' : ''}${formatDate(adj.fecha)}</span>`
       : '';
     const pendiente = r.estado !== 'cobrado';
     const grupo = !agrupar ? ''
@@ -1357,6 +1384,13 @@ function bindEvents() {
   $('#btn-clear-filters').addEventListener('click', clearFilters);
 
   // KPI / banner
+  // Evolución mensual: clic amplía la tarjeta a todo el ancho y muestra todos los meses
+  $('#card-monthly').addEventListener('click', () => {
+    monthlyExpanded = !monthlyExpanded;
+    $('#card-monthly').classList.toggle('expanded', monthlyExpanded);
+    renderChartMonthly();
+  });
+
   statsGrid.addEventListener('click', e => {
     const kpi = e.target.closest('[data-kpi]');
     if (kpi) { switchView('cotizaciones'); toggleKpiFilter(kpi.dataset.kpi); return; }

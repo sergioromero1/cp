@@ -347,6 +347,14 @@ body.signed-in .user-chip { display: flex; }
 
 .insights-grid.collapsed { display: none; }
 
+/* Tarjeta ampliable (Evolución mensual): a todo el ancho, con todos los meses */
+.insight-card.expandable { cursor: pointer; }
+.insight-card.expandable:hover { border-color: var(--accent); }
+.insight-card.expanded { grid-column: 1 / -1; }
+.insight-card.expanded .bar-chart { height: 200px; overflow-x: auto; }
+.insight-card.expanded .bar-group { min-width: 34px; }
+.card-hint { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--text-muted); }
+
 .insight-card {
   background: var(--bg-card);
   border: 1px solid var(--border);
