@@ -1729,3 +1729,52 @@ body.signed-in .user-chip { display: flex; }
 .import-pick { display: flex; flex-direction: column; gap: .3rem; margin-top: .3rem; color: var(--text-muted); }
 .import-pick select { width: 100%; max-width: 100%; padding: .45rem; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-card); color: inherit; font: inherit; }
 #import-apply:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ═════════════════════════════════════════════
+   Vista Gastos (y salidas en Flujo de caja / margen en Cobros)
+   ═════════════════════════════════════════════ */
+.gastos-view { padding: 1.25rem 2rem 2rem; }
+.gasto-txt { color: var(--perdida) !important; }
+.gastos-top { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; margin-bottom: 1rem; }
+.gasto-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.gasto-grid label { display: flex; flex-direction: column; gap: .3rem; font-size: .72rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .04em; min-width: 0; }
+.gasto-grid input, .gasto-grid select { width: 100%; min-width: 0; padding: .55rem .7rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-secondary); color: var(--text-primary); font: inherit; font-size: .85rem; text-transform: none; letter-spacing: 0; }
+.gasto-grid .gasto-desc { grid-column: 1 / -1; }
+.gasto-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; flex-wrap: wrap; }
+.gasto-cat { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr) auto; align-items: center; gap: .6rem; font-size: .8rem; padding: .3rem 0; }
+.gasto-cat-nombre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.gasto-cat-barra { height: 8px; background: var(--bg-secondary); border-radius: 4px; overflow: hidden; }
+.gasto-cat-barra i { display: block; height: 100%; background: var(--perdida); border-radius: 4px; }
+.gasto-cat-valor { font-weight: 700; white-space: nowrap; }
+.gasto-vacio { color: var(--text-muted); font-size: .85rem; }
+.gasto-row { cursor: pointer; }
+.gasto-row.editando { background: var(--bg-hover); outline: 1px solid var(--accent-light); }
+.gastos-view .cobro-toolbar { display: flex; gap: .75rem; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
+.flujo-bars { display: flex; align-items: flex-end; justify-content: center; gap: 3px; }
+.flujo-gasto { width: 14px; background: var(--perdida); border-radius: 4px 4px 0 0; min-height: 2px; opacity: .85; }
+.line-chart .line-cero { stroke: var(--text-muted); stroke-dasharray: 4 4; stroke-width: 1; }
+.saldo.gasto { background: rgba(214,48,49,0.12); color: var(--perdida); }
+.saldo.margen { background: rgba(0,184,148,0.14); color: var(--adjudicada); }
+.saldo.margen.negativo { background: rgba(214,48,49,0.12); color: var(--perdida); }
+.tab-corto { display: none; }
+
+@media (max-width: 768px) {
+  .gastos-view { padding: 1rem; }
+  .gastos-top { grid-template-columns: minmax(0, 1fr); }
+  .flujo-gasto { width: 10px; }
+}
+@media (max-width: 480px) {
+  .gasto-grid { grid-template-columns: minmax(0, 1fr); }
+  .gastos-view .cobro-toolbar .filter-select { width: 100%; }
+  .tab-largo { display: none; }
+  .tab-corto { display: inline; }
+}
+.import-inicio { display: flex; flex-direction: column; gap: .6rem; }
+.import-inicio label { font-size: .78rem; color: var(--text-secondary); margin-top: .4rem; }
+.import-inicio textarea { width: 100%; min-height: 140px; padding: .6rem .7rem; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-secondary); color: var(--text-primary); font: .78rem/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
+.flujo-kpi .sub .warn-txt { color: var(--seguimiento); font-weight: 700; }
+@media (max-width: 480px) {
+  .gastos-view .flujo-kpis, .flujo-view .flujo-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+  .gastos-view .flujo-kpi, .flujo-view .flujo-kpi { padding: .8rem .85rem; }
+  .gastos-view .flujo-kpi .value, .flujo-view .flujo-kpi .value { font-size: 1.1rem; }
+}

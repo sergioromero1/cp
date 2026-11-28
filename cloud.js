@@ -5,6 +5,8 @@
 //    users/{uid}                      → perfil { email, nombre, schemaVersion, ultimoIngreso }
 //    users/{uid}/cotizaciones/{id}    → un documento por cotización, con las mismas
 //                                       columnas del CSV (Pagos = arreglo de mapas)
+//    users/{uid}/gastos/{id}          → un documento por gasto (Fecha, Valor, Categoría,
+//                                       Descripción, Proveedor, ProyectoId, Clave)
 //
 //  Firestore no tiene esquema: un campo nuevo en la app se guarda sin migraciones.
 //  Los campos que empiezan por "_" son metadatos y no salen en el CSV.
@@ -43,8 +45,8 @@ if (configured) {
 
 let user = null;
 
-function recordsRef() {
-  return collection(db, 'users', user.uid, RECORDS);
+function recordsRef(col = RECORDS) {
+  return collection(db, 'users', user.uid, col);
 }
 
 // Quita metadatos de Firestore antes de entregar el registro a la app
@@ -89,20 +91,21 @@ window.cloud = {
 
   signOut() { return signOut(auth); },
 
-  newId() { return doc(recordsRef()).id; },
+  // `col` es la colección: 'cotizaciones' (por defecto) o 'gastos'
+  newId(col) { return doc(recordsRef(col)).id; },
 
   // cb(registros, { fromCache, pending }) en cada cambio, local o de otro dispositivo
-  subscribe(cb, onError) {
-    return onSnapshot(recordsRef(), { includeMetadataChanges: false }, snap => {
+  subscribe(cb, onError, col) {
+    return onSnapshot(recordsRef(col), { includeMetadataChanges: false }, snap => {
       cb(snap.docs.map(fromDoc), { fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites });
     }, onError);
   },
 
   // Escribe registros completos (reemplaza el documento) y borra los indicados
-  async commit(upserts, deleteIds) {
+  async commit(upserts, deleteIds, col) {
     const ops = [
-      ...upserts.map(r => b => b.set(doc(recordsRef(), r._id), toDoc(r))),
-      ...deleteIds.map(id => b => b.delete(doc(recordsRef(), id)))
+      ...upserts.map(r => b => b.set(doc(recordsRef(col), r._id), toDoc(r))),
+      ...deleteIds.map(id => b => b.delete(doc(recordsRef(col), id)))
     ];
     for (let i = 0; i < ops.length; i += BATCH_LIMIT) {
       const batch = writeBatch(db);

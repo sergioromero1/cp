@@ -1,7 +1,8 @@
 # CotizaTrack
 
 App web estática de Dak Consultoría para el ciclo comercial y de cobro:
-cotización enviada → seguimiento → adjudicación → cuentas de cobro → pago recibido → flujo de caja.
+cotización enviada → seguimiento → adjudicación → cuentas de cobro → pago recibido → flujo de caja,
+más los gastos de la empresa (generales o por proyecto) para ver el flujo neto y el margen.
 
 - Publicada en GitHub Pages: https://sergioromero1.github.io/cp/ (repo público).
 - **Claude hace commit; el usuario hace el push** (el push por SSH falla desde las sesiones de Claude).
@@ -22,9 +23,15 @@ cotización enviada → seguimiento → adjudicación → cuentas de cobro → p
   con fechas `AAAA-MM-DD`. `recibido` vacío = se recibió el valor completo.
 - **Exportar/Importar CSV**: el CSV importado *reemplaza* todos los datos de la cuenta (las filas con ID
   actualizan su registro). En el CSV, `Pagos` va serializado con `|` entre hitos y `~` entre campos.
-- **Importar registros** (mismo botón ⬆ Importar): carga uno o varios `.json` que deja la app `../crear_cotizacion_pdf` junto a cada
-  cotización (`cots/`) o cuenta de cobro (`ccs/`). Formato documentado en el `CLAUDE.md` de esa app.
-  Una cotización se identifica por `Clave`; reimportarla actualiza el mismo registro.
+- **Importar** (⬆): abre una ventana para elegir archivos (CSV o `.json`) o **pegar** registros JSON
+  (`cotizacion`, `cuenta_de_cobro`, `gasto`). Los `.json` los deja `../crear_cotizacion_pdf` junto a cada
+  documento; el formato está en el `CLAUDE.md` de esa app. Desde un hilo, Claude pega los registros con el
+  navegador integrado cuando el usuario dice "agrega a CotizaTrack". Nada se guarda hasta **Aplicar**.
+  Una cotización se identifica por `Clave`; reimportarla actualiza el mismo registro y conserva los hitos
+  ya remitidos o pagados. Importar una cuenta de cobro marca el hito como remitido y el proyecto como Adjudicado.
+- **Gastos**: colección aparte `users/{uid}/gastos/{id}` con Fecha, Valor, Categoría, Descripción, Proveedor,
+  ProyectoId (el `_id` de la cotización; vacío = gasto general) y Clave opcional (evita duplicar al reimportar).
+  Las mismas reglas de Firestore los cubren. Se exportan aparte con "Exportar gastos" (el CSV general no los incluye).
 
 ## Reglas de negocio
 
@@ -37,6 +44,8 @@ cotización enviada → seguimiento → adjudicación → cuentas de cobro → p
 - Dashboard: Por cobrar (remitido sin pagar), Por ejecutar (valor sin facturar), Pendiente total
   (suma de ambos), Cobrado. Clic en Pipeline abierto o Req. seguimiento filtra la tabla.
 - Retención = valor facturado − valor recibido (retefuente, ICA).
+- Margen de un proyecto (en Cobros) = recibido neto − gastos asignados.
+- Flujo de caja: entradas = cuentas pagadas (por fecha de pago), salidas = gastos; flujo neto = recibido − gastos.
 - Evolución mensual: *Cotizado* por mes de envío; *Adjudicado* por mes de la primera cuenta de cobro
   (total o parcial). Sin cuentas, usa la fecha de adjudicación y si no, la de envío.
 - La fecha de hoy es la local de Colombia, no UTC.

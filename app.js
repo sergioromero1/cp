@@ -54,6 +54,7 @@ const contextMenu = $('#context-menu');
 const toastContainer = $('#toast-container');
 const cobrosView = $('#cobros-view');
 const flujoView = $('#flujo-view');
+const gastosView = $('#gastos-view');
 
 // ── Tema (claro/oscuro) ──
 function applyTheme(theme) {
@@ -88,6 +89,10 @@ let currentUser = null;
 let unsubscribeData = null;
 let synced = new Map();   // _id → contenido serializado del último estado conocido en la nube
 let firstSnapshot = true;
+// Gastos: colección aparte (users/{uid}/gastos), misma mecánica de sincronización
+let gastos = [];
+let syncedGastos = new Map();
+let unsubscribeGastos = null;
 
 function bindAuth() {
   const status = $('#auth-status');
@@ -115,14 +120,20 @@ function startSession(u) {
   $('#user-chip').title = `${u.displayName || ''} · ${u.email}`;
   firstSnapshot = true;
   unsubscribeData = cloud.subscribe(applyRemote, e => toast(`Error leyendo datos: ${e.message}`, true));
+  unsubscribeGastos = cloud.subscribe(applyRemoteGastos, e => toast(`Error leyendo gastos: ${e.message}`, true), 'gastos');
 }
 
 function endSession() {
   if (unsubscribeData) unsubscribeData();
+  if (unsubscribeGastos) unsubscribeGastos();
   unsubscribeData = null;
+  unsubscribeGastos = null;
   currentUser = null;
   data = [];
   synced = new Map();
+  gastos = [];
+  syncedGastos = new Map();
+  gastoEditId = null;
   document.body.classList.remove('signed-in');
   closeModal();
   render();
@@ -143,6 +154,12 @@ function applyRemote(records, meta) {
     firstSnapshot = false;
     if (!records.length) offerLocalMigration();
   }
+}
+
+function applyRemoteGastos(records) {
+  syncedGastos = new Map(records.map(r => [r._id, serialize(r)]));
+  gastos = records;
+  render();
 }
 
 // Datos que la versión anterior guardaba solo en este navegador
@@ -192,6 +209,22 @@ function saveData() {
   deletes.forEach(id => synced.delete(id));
   if (!upserts.length && !deletes.length) return;
   cloud.commit(upserts, deletes).catch(e => toast(`Error guardando en la nube: ${e.message}`, true));
+}
+
+function saveGastos() {
+  if (!currentUser) return;
+  const upserts = [];
+  const current = new Set();
+  gastos.forEach(g => {
+    if (!g._id) g._id = cloud.newId('gastos');
+    current.add(g._id);
+    const s = serialize(g);
+    if (syncedGastos.get(g._id) !== s) { upserts.push(g); syncedGastos.set(g._id, s); }
+  });
+  const deletes = [...syncedGastos.keys()].filter(id => !current.has(id));
+  deletes.forEach(id => syncedGastos.delete(id));
+  if (!upserts.length && !deletes.length) return;
+  cloud.commit(upserts, deletes, 'gastos').catch(e => toast(`Error guardando gastos: ${e.message}`, true));
 }
 
 // ─────────────────────────────────────────────
@@ -407,6 +440,7 @@ function render() {
   renderTable();
   renderMobileCards();
   renderCobros();
+  renderGastos();
   renderFlujo();
   populateFilterOptions();
   updateFilterUI();
@@ -1010,9 +1044,14 @@ function renderCobros() {
       : i === 0 && pendiente ? `<div class="cobros-grupo">Faltan por cobrar <span>${nPendientes}</span></div>`
       : !pendiente && (i === 0 || cobroResumen(visibles[i - 1]).estado !== 'cobrado') ? `<div class="cobros-grupo">Cobrados <span>${visibles.length - nPendientes}</span></div>`
       : '';
+    // Gastos asignados al proyecto: margen = recibido (neto) − gastos
+    const gastoProy = gastosDeProyecto(d).reduce((s, g) => s + valorGasto(g), 0);
+    const margen = r.recibido - gastoProy;
     const saldos = [
       r.remitido ? `<span class="saldo cobrar">Por cobrar $${formatMoneyShort(r.remitido)}</span>` : '',
-      r.porEjecutar ? `<span class="saldo ejecutar">Por ejecutar $${formatMoneyShort(r.porEjecutar)}</span>` : ''
+      r.porEjecutar ? `<span class="saldo ejecutar">Por ejecutar $${formatMoneyShort(r.porEjecutar)}</span>` : '',
+      gastoProy ? `<span class="saldo gasto" title="Gastos asignados a este proyecto en la pestaña Gastos">Gastos $${formatMoneyShort(gastoProy)}</span>` : '',
+      gastoProy ? `<span class="saldo margen ${margen < 0 ? 'negativo' : ''}" title="Recibido neto − gastos del proyecto">Margen ${margen < 0 ? '−' : ''}$${formatMoneyShort(Math.abs(margen))}${r.recibido > 0 ? ` (${Math.round((margen / r.recibido) * 100)}%)` : ''}</span>` : ''
     ].join('');
     const pct = r.total ? Math.min(Math.round((r.cobrado / r.total) * 100), 100) : (r.nHitos && r.nPagados === r.nHitos ? 100 : 0);
 
@@ -1102,10 +1141,10 @@ function updateTabBadge() {
 }
 
 // ─────────────────────────────────────────────
-//  Vista Flujo de caja (entradas mensuales = cuentas pagadas)
+//  Vista Flujo de caja (entradas = cuentas pagadas; salidas = gastos)
 // ─────────────────────────────────────────────
 function renderFlujo() {
-  // Recolectar todas las cuentas de cobro pagadas con fecha de pago válida
+  // Entradas: cuentas de cobro pagadas con fecha de pago válida
   const pagos = [];
   data.forEach(d => {
     (d.Pagos || []).forEach(p => {
@@ -1121,31 +1160,50 @@ function renderFlujo() {
       });
     });
   });
+  // Salidas: gastos con fecha válida
+  const salidas = gastos.filter(g => parseDate(g.Fecha)).map(g => ({
+    fecha: g.Fecha,
+    valor: valorGasto(g),
+    descripcion: g['Descripción'] || g['Categoría'] || 'Gasto',
+    categoria: g['Categoría'] || 'Otros',
+    proyecto: g.ProyectoId ? nombreProyecto(g.ProyectoId) : ''
+  }));
 
-  if (!pagos.length) {
-    flujoView.innerHTML = `<div class="empty-state"><div class="icon">📈</div><p>Aún no hay cuentas de cobro pagadas.<br>Cuando registres pagos en la pestaña Cobros, verás aquí el flujo de caja mensual.</p></div>`;
+  if (!pagos.length && !salidas.length) {
+    flujoView.innerHTML = `<div class="empty-state"><div class="icon">📈</div><p>Aún no hay cuentas de cobro pagadas ni gastos.<br>Cuando registres pagos en Cobros o gastos en Gastos, verás aquí el flujo de caja mensual.</p></div>`;
     return;
   }
 
-  // Agrupar por mes de pago
+  // Agrupar por mes
   const meses = {};
-  pagos.forEach(p => {
-    const f = parseDate(p.fecha);
+  const mes = fecha => {
+    const f = parseDate(fecha);
     const key = `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}`;
-    if (!meses[key]) meses[key] = { recibido: 0, facturado: 0, retencion: 0, n: 0, items: [] };
-    const m = meses[key];
+    if (!meses[key]) meses[key] = { recibido: 0, facturado: 0, retencion: 0, gasto: 0, n: 0, nG: 0, items: [], itemsG: [] };
+    return meses[key];
+  };
+  pagos.forEach(p => {
+    const m = mes(p.fecha);
     m.recibido += p.recibido;
     m.facturado += p.facturado;
     m.retencion += p.retencion;
     m.n++;
     m.items.push(p);
   });
+  salidas.forEach(s => {
+    const m = mes(s.fecha);
+    m.gasto += s.valor;
+    m.nG++;
+    m.itemsG.push(s);
+  });
+  Object.values(meses).forEach(m => { m.neto = m.recibido - m.gasto; });
 
   const keysAsc = Object.keys(meses).sort();
   const totalRecibido = pagos.reduce((s, p) => s + p.recibido, 0);
   const totalRetencion = pagos.reduce((s, p) => s + p.retencion, 0);
-  const promedioMensual = totalRecibido / keysAsc.length;
-  const mejorKey = keysAsc.reduce((a, b) => meses[b].recibido > meses[a].recibido ? b : a, keysAsc[0]);
+  const totalGasto = salidas.reduce((s, g) => s + g.valor, 0);
+  const totalNeto = totalRecibido - totalGasto;
+  const promedioNeto = totalNeto / keysAsc.length;
 
   const labelMes = (key, full = false) => {
     const [y, mo] = key.split('-');
@@ -1156,31 +1214,33 @@ function renderFlujo() {
   // KPIs del flujo
   const summary = `
     <div class="flujo-kpis">
-      <div class="flujo-kpi"><div class="label">Total Recibido</div><div class="value win">$${formatMoney(totalRecibido)}</div><div class="sub">neto en caja · ${pagos.length} pagos</div></div>
-      <div class="flujo-kpi"><div class="label">Retenciones</div><div class="value warn-txt">$${formatMoney(totalRetencion)}</div><div class="sub">descontado del facturado</div></div>
-      <div class="flujo-kpi"><div class="label">Promedio Mensual</div><div class="value">$${formatMoney(promedioMensual)}</div><div class="sub">en ${keysAsc.length} ${keysAsc.length === 1 ? 'mes' : 'meses'} con ingresos</div></div>
-      <div class="flujo-kpi"><div class="label">Mejor Mes</div><div class="value">$${formatMoneyShort(meses[mejorKey].recibido)}</div><div class="sub">${labelMes(mejorKey, true)}</div></div>
+      <div class="flujo-kpi"><div class="label">Total Recibido</div><div class="value win">$${formatMoney(totalRecibido)}</div><div class="sub">neto en caja · ${pagos.length} pagos${totalRetencion ? ` · <span class="warn-txt" title="Retenciones descontadas del facturado">ret. $${formatMoneyShort(totalRetencion)}</span>` : ''}</div></div>
+      <div class="flujo-kpi"><div class="label">Total Gastos</div><div class="value gasto-txt">$${formatMoney(totalGasto)}</div><div class="sub">${salidas.length} gasto${salidas.length === 1 ? '' : 's'} registrados</div></div>
+      <div class="flujo-kpi"><div class="label">Flujo Neto</div><div class="value ${totalNeto < 0 ? 'gasto-txt' : 'win'}">${totalNeto < 0 ? '−' : ''}$${formatMoney(Math.abs(totalNeto))}</div><div class="sub">recibido − gastos</div></div>
+      <div class="flujo-kpi"><div class="label">Promedio Mensual</div><div class="value">${promedioNeto < 0 ? '−' : ''}$${formatMoney(Math.abs(promedioNeto))}</div><div class="sub">neto en ${keysAsc.length} ${keysAsc.length === 1 ? 'mes' : 'meses'}</div></div>
     </div>`;
 
-  // Gráfica de barras apiladas (recibido + retención = facturado) — últimos 12 meses
+  // Barras por mes: entradas (recibido + retención = facturado) junto a los gastos — últimos 12 meses
   const chartKeys = keysAsc.slice(-12);
-  const maxFact = Math.max(...chartKeys.map(k => meses[k].facturado), 1);
+  const maxBar = Math.max(...chartKeys.map(k => Math.max(meses[k].facturado, meses[k].gasto)), 1);
   const chart = `
     <div class="insight-card flujo-chart-card">
-      <h3>Entradas mensuales de caja</h3>
+      <h3>Entradas y salidas mensuales</h3>
       <div class="bar-chart flujo-bar-chart">
         ${chartKeys.map(k => {
           const m = meses[k];
-          const hFact = (m.facturado / maxFact) * 100;
+          const hFact = (m.facturado / maxBar) * 100;
           const hRet = m.facturado ? (m.retencion / m.facturado) * hFact : 0;
           const hRec = hFact - hRet;
-          return `<div class="bar-group" title="${labelMes(k, true)}: recibido $${formatMoney(m.recibido)}${m.retencion ? ` · retención $${formatMoney(m.retencion)}` : ''} · ${m.n} pago${m.n > 1 ? 's' : ''}">
-            <div class="flujo-bar-val">$${formatMoneyShort(m.recibido)}</div>
+          const hGas = (m.gasto / maxBar) * 100;
+          return `<div class="bar-group" title="${labelMes(k, true)}: recibido $${formatMoney(m.recibido)}${m.retencion ? ` · retención $${formatMoney(m.retencion)}` : ''} · gastos $${formatMoney(m.gasto)} · neto $${formatMoney(m.neto)}">
+            <div class="flujo-bar-val ${m.neto < 0 ? 'gasto-txt' : ''}">${m.neto < 0 ? '−' : ''}$${formatMoneyShort(Math.abs(m.neto))}</div>
             <div class="bars flujo-bars">
               <div class="flujo-stack" style="height:${hFact}%">
                 ${m.retencion ? `<div class="flujo-seg-ret" style="height:${(hRet / hFact) * 100}%"></div>` : ''}
-                <div class="flujo-seg-rec" style="height:${(hRec / hFact) * 100}%"></div>
+                ${hFact ? `<div class="flujo-seg-rec" style="height:${(hRec / hFact) * 100}%"></div>` : ''}
               </div>
+              ${m.gasto ? `<div class="flujo-gasto" style="height:${hGas}%"></div>` : ''}
             </div>
             <div class="bar-label">${labelMes(k)}</div>
           </div>`;
@@ -1189,16 +1249,17 @@ function renderFlujo() {
       <div class="chart-legend">
         <span><i style="background:var(--adjudicada)"></i>Recibido (neto)</span>
         ${totalRetencion ? '<span><i style="background:var(--seguimiento)"></i>Retención</span>' : ''}
+        ${totalGasto ? '<span><i style="background:var(--perdida)"></i>Gastos</span>' : ''}
       </div>
     </div>`;
 
-  // Gráfico de líneas: recaudo acumulado en el tiempo
+  // Gráfico de líneas: flujo neto acumulado en el tiempo
   const lineChart = buildLineChart(chartKeys, meses, labelMes);
 
   // Detalle por mes (más reciente primero)
   const detalle = keysAsc.slice().reverse().map(k => {
     const m = meses[k];
-    const items = m.items.slice().sort((a, b) => b.fecha.localeCompare(a.fecha)).map(it => `
+    const entradas = m.items.map(it => ({ fecha: it.fecha, html: `
       <div class="flujo-row">
         <span class="flujo-fecha">${formatDate(it.fecha)}</span>
         <span class="flujo-proy" title="${esc(it.proyecto)}${it.cliente ? ' · ' + esc(it.cliente) : ''}">${esc(it.proyecto)}${it.concepto ? ` <span class="flujo-concepto">· ${esc(it.concepto)}</span>` : ''}</span>
@@ -1206,52 +1267,65 @@ function renderFlujo() {
           <strong>$${formatMoney(it.recibido)}</strong>
           ${it.retencion ? `<span class="flujo-ret" title="Facturado $${formatMoney(it.facturado)} · retención $${formatMoney(it.retencion)}">ret. $${formatMoneyShort(it.retencion)}</span>` : ''}
         </span>
-      </div>`).join('');
+      </div>` }));
+    const salidasMes = m.itemsG.map(s => ({ fecha: s.fecha, html: `
+      <div class="flujo-row">
+        <span class="flujo-fecha">${formatDate(s.fecha)}</span>
+        <span class="flujo-proy" title="${esc(s.descripcion)}">${esc(s.descripcion)} <span class="flujo-concepto">· ${esc(s.categoria)}${s.proyecto ? ' · ' + esc(s.proyecto) : ''}</span></span>
+        <span class="flujo-monto"><strong class="gasto-txt">−$${formatMoney(s.valor)}</strong></span>
+      </div>` }));
+    const filas = [...entradas, ...salidasMes].sort((a, b) => b.fecha.localeCompare(a.fecha)).map(x => x.html).join('');
+    const partes = [`${m.n} pago${m.n === 1 ? '' : 's'}`];
+    if (m.nG) partes.push(`gastos $${formatMoneyShort(m.gasto)}`);
+    if (m.retencion) partes.push(`ret. $${formatMoneyShort(m.retencion)}`);
     return `
       <div class="flujo-month">
         <div class="flujo-month-head">
           <h4>${labelMes(k, true)}</h4>
           <div class="flujo-month-tot">
-            <strong>$${formatMoney(m.recibido)}</strong>
-            <span>${m.n} pago${m.n > 1 ? 's' : ''}${m.retencion ? ` · ret. $${formatMoneyShort(m.retencion)}` : ''}</span>
+            <strong class="${m.neto < 0 ? 'gasto-txt' : ''}">${m.neto < 0 ? '−' : ''}$${formatMoney(Math.abs(m.neto))}</strong>
+            <span>${partes.join(' · ')}</span>
           </div>
         </div>
-        <div class="flujo-rows">${items}</div>
+        <div class="flujo-rows">${filas}</div>
       </div>`;
   }).join('');
 
   flujoView.innerHTML = summary + chart + lineChart + `<div class="flujo-detalle">${detalle}</div>`;
 }
 
-// Gráfico de líneas (SVG) del recaudo neto acumulado mes a mes
+// Gráfico de líneas (SVG) del flujo neto acumulado mes a mes (recibido − gastos; puede ser negativo)
 function buildLineChart(chartKeys, meses, labelMes) {
-  // Acumulado del recibido neto a lo largo de los meses mostrados
   let acc = 0;
-  const pts = chartKeys.map(k => { acc += meses[k].recibido; return { key: k, acum: acc, mes: meses[k].recibido }; });
-  const maxAcum = Math.max(acc, 1);
+  const pts = chartKeys.map(k => { acc += meses[k].neto; return { key: k, acum: acc, mes: meses[k].neto }; });
+  const maxV = Math.max(...pts.map(p => p.acum), 0);
+  const minV = Math.min(...pts.map(p => p.acum), 0);
+  const rango = Math.max(maxV - minV, 1);
 
   const W = 720, H = 210, padX = 12, padTop = 20, padBottom = 12;
   const innerW = W - padX * 2, innerH = H - padTop - padBottom;
   const baseY = H - padBottom;
   const x = i => pts.length === 1 ? W / 2 : padX + (i * innerW) / (pts.length - 1);
-  const y = v => baseY - (v / maxAcum) * innerH;
+  const y = v => baseY - ((v - minV) / rango) * innerH;
+  const ceroY = y(0);
 
   const coords = pts.map((p, i) => ({ x: x(i), y: y(p.acum), ...p }));
   const linePath = coords.map((c, i) => `${i ? 'L' : 'M'}${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ');
   const areaPath = coords.length
-    ? `M${coords[0].x.toFixed(1)} ${baseY} ` + coords.map(c => `L${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ') + ` L${coords[coords.length - 1].x.toFixed(1)} ${baseY} Z`
+    ? `M${coords[0].x.toFixed(1)} ${ceroY.toFixed(1)} ` + coords.map(c => `L${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ') + ` L${coords[coords.length - 1].x.toFixed(1)} ${ceroY.toFixed(1)} Z`
     : '';
+  const sign = v => (v < 0 ? '−$' : '$') + formatMoney(Math.abs(v));
 
   const dots = coords.map(c =>
     `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.5" class="line-dot" vector-effect="non-scaling-stroke">
-       <title>${labelMes(c.key, true)}: acumulado $${formatMoney(c.acum)} · mes $${formatMoney(c.mes)}</title>
+       <title>${labelMes(c.key, true)}: acumulado ${sign(c.acum)} · mes ${sign(c.mes)}</title>
      </circle>`).join('');
 
   const labels = chartKeys.map(k => `<span>${labelMes(k)}</span>`).join('');
 
   return `
     <div class="insight-card flujo-line-card">
-      <h3>Recaudo acumulado <span class="line-total">$${formatMoney(acc)}</span></h3>
+      <h3>Flujo neto acumulado <span class="line-total ${acc < 0 ? 'gasto-txt' : ''}">${sign(acc)}</span></h3>
       <div class="line-chart-wrap">
         <svg class="line-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img">
           <defs>
@@ -1260,6 +1334,7 @@ function buildLineChart(chartKeys, meses, labelMes) {
               <stop offset="100%" stop-color="#6c5ce7" stop-opacity="0"/>
             </linearGradient>
           </defs>
+          ${minV < 0 ? `<line x1="0" x2="${W}" y1="${ceroY.toFixed(1)}" y2="${ceroY.toFixed(1)}" class="line-cero" vector-effect="non-scaling-stroke"/>` : ''}
           ${areaPath ? `<path d="${areaPath}" fill="url(#lineFill)"/>` : ''}
           <path class="line-path" d="${linePath}" fill="none" stroke-width="2.5"
                 stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
@@ -1270,6 +1345,203 @@ function buildLineChart(chartKeys, meses, labelMes) {
     </div>`;
 }
 
+// ─────────────────────────────────────────────
+//  Vista Gastos (salidas de caja; opcionalmente asignadas a un proyecto)
+// ─────────────────────────────────────────────
+const CATEGORIAS_GASTO = ['Nómina y honorarios', 'Seguridad social', 'Transporte y viáticos', 'Ensayos y laboratorio',
+  'Software y licencias', 'Impuestos', 'Oficina y servicios', 'Marketing y publicidad', 'Otros'];
+let gastoEditId = null;   // _id del gasto que se está editando en el formulario
+let gastosMes = '';       // filtro de mes 'AAAA-MM' ('' = todos)
+
+function valorGasto(g) { return parseFloat(g.Valor) || 0; }
+function mesDe(fecha) { return /^\d{4}-\d{2}/.test(fecha || '') ? fecha.slice(0, 7) : ''; }
+function gastosDeProyecto(d) { return d._id ? gastos.filter(g => g.ProyectoId === d._id) : []; }
+function nombreProyecto(id) { const d = data.find(x => x._id === id); return d ? d.Proyecto : ''; }
+function nuevoIdGasto() { return currentUser ? cloud.newId('gastos') : 'local-' + Math.random().toString(36).slice(2, 10); }
+
+function opcionesProyectoGasto(sel) {
+  const activos = data
+    .filter(d => d._id && (d.Estado === 'Adjudicada' || d._id === sel))
+    .sort((a, b) => String(b['Fecha de envío'] || '').localeCompare(String(a['Fecha de envío'] || '')));
+  return `<option value="">General (sin proyecto)</option>` + activos
+    .map(d => `<option value="${esc(d._id)}" ${d._id === sel ? 'selected' : ''}>${esc(d.Proyecto)}${d.Cliente ? ' · ' + esc(d.Cliente) : ''}</option>`).join('');
+}
+
+let limpiarFormGasto = false; // true tras guardar/cancelar: el formulario vuelve a quedar vacío
+const CAMPOS_FORM_GASTO = ['g-fecha', 'g-valor', 'g-categoria', 'g-proyecto', 'g-descripcion', 'g-proveedor'];
+
+function renderGastos() {
+  // Si llegan datos de la nube mientras se escribe, se conserva lo digitado en el formulario
+  const form = $('#gasto-form');
+  const borrador = !limpiarFormGasto && form && form.dataset.editId === String(gastoEditId || '')
+    ? Object.fromEntries(CAMPOS_FORM_GASTO.map(id => [id, $('#' + id).value])) : null;
+  limpiarFormGasto = false;
+  renderGastosHTML();
+  $('#gasto-form').dataset.editId = gastoEditId || '';
+  if (borrador) CAMPOS_FORM_GASTO.forEach(id => { $('#' + id).value = borrador[id]; });
+}
+
+function renderGastosHTML() {
+  const g0 = gastoEditId ? gastos.find(g => g._id === gastoEditId) : null;
+  if (gastoEditId && !g0) gastoEditId = null;
+  const hoyStr = hoy();
+  const mesActual = hoyStr.slice(0, 7), anioActual = hoyStr.slice(0, 4);
+  const sum = list => list.reduce((s, g) => s + valorGasto(g), 0);
+  const delMes = gastos.filter(g => mesDe(g.Fecha) === mesActual);
+  const delAnio = gastos.filter(g => (g.Fecha || '').startsWith(anioActual));
+  const asignados = delAnio.filter(g => g.ProyectoId);
+
+  const kpis = `
+    <div class="flujo-kpis">
+      <div class="flujo-kpi"><div class="label">Gastos este mes</div><div class="value gasto-txt">$${formatMoney(sum(delMes))}</div><div class="sub">${delMes.length} registro${delMes.length === 1 ? '' : 's'} · ${MESES_FULL[parseInt(mesActual.slice(5)) - 1]}</div></div>
+      <div class="flujo-kpi"><div class="label">Gastos ${anioActual}</div><div class="value gasto-txt">$${formatMoney(sum(delAnio))}</div><div class="sub">${delAnio.length} registro${delAnio.length === 1 ? '' : 's'}</div></div>
+      <div class="flujo-kpi"><div class="label">Asignados a proyectos</div><div class="value">$${formatMoney(sum(asignados))}</div><div class="sub">${anioActual} · el resto son gastos generales</div></div>
+      <div class="flujo-kpi"><div class="label">Generales</div><div class="value">$${formatMoney(sum(delAnio) - sum(asignados))}</div><div class="sub">${anioActual} · sin proyecto</div></div>
+    </div>`;
+
+  const v = (k, def = '') => esc(g0 ? (g0[k] ?? def) : def);
+  const form = `
+    <div class="insight-card gasto-form" id="gasto-form">
+      <h3>${g0 ? 'Editar gasto' : 'Registrar gasto'}</h3>
+      <div class="gasto-grid">
+        <label>Fecha<input type="date" id="g-fecha" value="${v('Fecha', hoyStr)}"></label>
+        <label>Valor<input type="number" id="g-valor" placeholder="0" value="${v('Valor')}"></label>
+        <label>Categoría<select id="g-categoria">${CATEGORIAS_GASTO.map(c => `<option ${(g0 ? g0['Categoría'] : '') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+        <label>Proyecto<select id="g-proyecto">${opcionesProyectoGasto(g0?.ProyectoId || '')}</select></label>
+        <label class="gasto-desc">Descripción<input type="text" id="g-descripcion" placeholder="Ej. Ensayo de esclerometría, transporte a Cali…" value="${v('Descripción')}"></label>
+        <label>Proveedor<input type="text" id="g-proveedor" placeholder="Opcional" value="${v('Proveedor')}"></label>
+      </div>
+      <div class="gasto-actions">
+        ${g0 ? '<button class="btn btn-secondary" data-gasto="cancelar">Cancelar</button><button class="btn btn-danger" data-gasto="eliminar">Eliminar</button>' : ''}
+        <button class="btn btn-primary" data-gasto="guardar">${g0 ? 'Guardar cambios' : '＋ Agregar gasto'}</button>
+      </div>
+    </div>`;
+
+  // Por categoría (año en curso)
+  const porCat = {};
+  delAnio.forEach(g => { const c = g['Categoría'] || 'Otros'; porCat[c] = (porCat[c] || 0) + valorGasto(g); });
+  const cats = Object.entries(porCat).sort((a, b) => b[1] - a[1]);
+  const maxCat = Math.max(...cats.map(c => c[1]), 1);
+  const categorias = `
+    <div class="insight-card">
+      <h3>Por categoría · ${anioActual}</h3>
+      ${cats.length ? cats.map(([c, val]) => `
+        <div class="gasto-cat">
+          <span class="gasto-cat-nombre">${esc(c)}</span>
+          <span class="gasto-cat-barra"><i style="width:${(val / maxCat) * 100}%"></i></span>
+          <span class="gasto-cat-valor">$${formatMoneyShort(val)}</span>
+        </div>`).join('') : '<p class="gasto-vacio">Aún no hay gastos este año.</p>'}
+    </div>`;
+
+  // Listado por mes (más reciente primero)
+  const meses = [...new Set(gastos.map(g => mesDe(g.Fecha)).filter(Boolean))].sort().reverse();
+  if (gastosMes && !meses.includes(gastosMes)) gastosMes = '';
+  const labelMes = k => `${MESES_FULL[parseInt(k.slice(5)) - 1]} ${k.slice(0, 4)}`;
+  const visibles = meses.filter(k => !gastosMes || k === gastosMes);
+  const listado = visibles.map(k => {
+    const items = gastos.filter(g => mesDe(g.Fecha) === k).sort((a, b) => (b.Fecha || '').localeCompare(a.Fecha || ''));
+    return `
+      <div class="flujo-month">
+        <div class="flujo-month-head">
+          <h4>${labelMes(k)}</h4>
+          <div class="flujo-month-tot"><strong class="gasto-txt">$${formatMoney(sum(items))}</strong><span>${items.length} gasto${items.length === 1 ? '' : 's'}</span></div>
+        </div>
+        <div class="flujo-rows">${items.map(g => `
+          <div class="flujo-row gasto-row ${g._id === gastoEditId ? 'editando' : ''}" data-gasto-id="${esc(g._id)}" title="Clic para editar">
+            <span class="flujo-fecha">${formatDate(g.Fecha)}</span>
+            <span class="flujo-proy">${esc(g['Descripción'] || g['Categoría'] || 'Gasto')}
+              <span class="flujo-concepto">· ${esc(g['Categoría'] || 'Otros')}${g.ProyectoId ? ` · ${esc(nombreProyecto(g.ProyectoId) || 'proyecto eliminado')}` : ''}${g.Proveedor ? ` · ${esc(g.Proveedor)}` : ''}</span></span>
+            <span class="flujo-monto"><strong class="gasto-txt">−$${formatMoney(valorGasto(g))}</strong></span>
+          </div>`).join('')}
+        </div>
+      </div>`;
+  }).join('');
+
+  const toolbar = `
+    <div class="cobro-toolbar">
+      <select class="filter-select" id="gastos-mes" aria-label="Filtrar por mes">
+        <option value="">Todos los meses</option>
+        ${meses.map(k => `<option value="${k}" ${k === gastosMes ? 'selected' : ''}>${labelMes(k)}</option>`).join('')}
+      </select>
+      <button class="btn btn-secondary" data-gasto="exportar" title="Descargar los gastos en CSV">⬇ Exportar gastos</button>
+    </div>`;
+
+  gastosView.innerHTML = kpis + `<div class="gastos-top">${form}${categorias}</div>` + toolbar
+    + `<div class="flujo-detalle">${listado || '<div class="empty-state"><div class="icon">🧾</div><p>Aún no hay gastos registrados.</p></div>'}</div>`;
+}
+
+function guardarGasto() {
+  const valorG = numStr($('#g-valor').value);
+  const fecha = $('#g-fecha').value;
+  if (!parseFloat(valorG)) { toast('Indica el valor del gasto', true); $('#g-valor').focus(); return; }
+  if (!isoDate(fecha)) { toast('Indica la fecha del gasto', true); $('#g-fecha').focus(); return; }
+  const campos = {
+    Fecha: fecha,
+    Valor: valorG,
+    'Categoría': $('#g-categoria').value,
+    'Descripción': $('#g-descripcion').value.trim(),
+    Proveedor: $('#g-proveedor').value.trim(),
+    ProyectoId: $('#g-proyecto').value
+  };
+  const i = gastoEditId ? gastos.findIndex(g => g._id === gastoEditId) : -1;
+  if (i >= 0) { gastos[i] = { ...gastos[i], ...campos }; toast('Gasto actualizado'); }
+  else { gastos.push({ _id: nuevoIdGasto(), ...campos }); toast('Gasto registrado'); }
+  gastoEditId = null;
+  limpiarFormGasto = true;
+  saveGastos();
+  render();
+}
+
+function eliminarGasto() {
+  if (!gastoEditId || !confirm('¿Eliminar este gasto?')) return;
+  gastos = gastos.filter(g => g._id !== gastoEditId);
+  gastoEditId = null;
+  limpiarFormGasto = true;
+  saveGastos();
+  render();
+  toast('Gasto eliminado');
+}
+
+function exportGastosCSV() {
+  if (!gastos.length) { toast('No hay gastos para exportar', true); return; }
+  const cols = ['Fecha', 'Valor', 'Categoría', 'Descripción', 'Proveedor', 'Proyecto', 'Clave'];
+  const lines = [cols.map(csvField).join(',')];
+  gastos.slice().sort((a, b) => (a.Fecha || '').localeCompare(b.Fecha || '')).forEach(g => {
+    lines.push(cols.map(c => csvField(c === 'Proyecto' ? nombreProyecto(g.ProyectoId) : g[c])).join(','));
+  });
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `gastos_${hoy()}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast('Gastos exportados');
+}
+
+function bindGastos() {
+  gastosView.addEventListener('click', e => {
+    const accion = e.target.closest('[data-gasto]')?.dataset.gasto;
+    if (accion === 'guardar') return guardarGasto();
+    if (accion === 'eliminar') return eliminarGasto();
+    if (accion === 'cancelar') { gastoEditId = null; limpiarFormGasto = true; return renderGastos(); }
+    if (accion === 'exportar') return exportGastosCSV();
+    const row = e.target.closest('[data-gasto-id]');
+    if (row) {
+      gastoEditId = row.dataset.gastoId;
+      limpiarFormGasto = true;
+      renderGastos();
+      $('#gasto-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+  gastosView.addEventListener('change', e => {
+    if (e.target.id === 'gastos-mes') { gastosMes = e.target.value; renderGastos(); }
+  });
+  gastosView.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.closest('#gasto-form') && e.target.tagName === 'INPUT') guardarGasto();
+  });
+}
+
 // ── Cambio de vista ──
 function switchView(v) {
   view = v;
@@ -1277,6 +1549,7 @@ function switchView(v) {
   const cotiz = ['funnel-section', 'insights-grid', 'filter-bar', 'results-bar', 'table-container', 'mobile-cards'];
   cotiz.forEach(id => document.getElementById(id).classList.toggle('view-hidden', v !== 'cotizaciones'));
   cobrosView.classList.toggle('view-hidden', v !== 'cobros');
+  gastosView.classList.toggle('view-hidden', v !== 'gastos');
   flujoView.classList.toggle('view-hidden', v !== 'flujo');
 }
 
@@ -1304,8 +1577,13 @@ function bindEvents() {
   $('#btn-theme').addEventListener('click', toggleTheme);
   $('#btn-new').addEventListener('click', () => openModal());
   $('#btn-export').addEventListener('click', exportCSV);
-  $('#btn-import').addEventListener('click', () => $('#file-import').click());
+  $('#btn-import').addEventListener('click', openImport);
   $('#file-import').addEventListener('change', importFiles);
+  $('#import-body').addEventListener('click', e => {
+    const accion = e.target.closest('[data-import]')?.dataset.import;
+    if (accion === 'archivos') $('#file-import').click();
+    if (accion === 'revisar') revisarTextoPegado();
+  });
   $('#import-apply').addEventListener('click', applyImport);
   ['#import-close', '#import-cancel'].forEach(s => $(s).addEventListener('click', closeImport));
 
@@ -1317,6 +1595,7 @@ function bindEvents() {
   });
 
   // Tabs
+  bindGastos();
   document.querySelectorAll('.view-tab').forEach(tab => {
     tab.addEventListener('click', () => switchView(tab.dataset.view));
   });
@@ -1750,25 +2029,50 @@ function importCSV(file) {
   reader.readAsText(file, 'UTF-8');
 }
 
-// ── Importar ── un CSV reemplaza los datos; uno o varios .json son registros sueltos
-function importFiles(e) {
+// ── Importar ── la ventana ofrece elegir archivos o pegar registros JSON.
+//    Un CSV reemplaza los datos; uno o varios .json (o texto pegado) son registros sueltos.
+function openImport() {
+  importPlan = [];
+  $('#import-body').innerHTML = `
+    <div class="import-inicio">
+      <button class="btn btn-secondary" data-import="archivos">📁 Elegir archivos (.csv o .json)</button>
+      <label for="import-texto">o pega aquí uno o varios registros JSON</label>
+      <textarea id="import-texto" rows="7" spellcheck="false" placeholder='{ "registro": "cotizacion", "clave": "...", "Proyecto": "...", ... }'></textarea>
+      <button class="btn btn-primary" data-import="revisar">Revisar</button>
+    </div>`;
+  $('#import-apply').style.display = 'none';
+  $('#import-overlay').classList.add('active');
+}
+
+async function importFiles(e) {
   const files = [...e.target.files];
   e.target.value = '';
   if (!files.length) return;
   const csvs = files.filter(f => /\.csv$/i.test(f.name));
   if (csvs.length) {
     if (files.length > 1) { toast('Importa el CSV solo, sin otros archivos', true); return; }
+    closeImport();
     importCSV(csvs[0]);
     return;
   }
-  importRegistros(files);
+  const textos = [];
+  for (const f of files) textos.push({ nombre: f.name, texto: await f.text() });
+  importRegistros(textos);
+}
+
+function revisarTextoPegado() {
+  const texto = $('#import-texto').value.trim();
+  if (!texto) { toast('Pega al menos un registro', true); return; }
+  importRegistros([{ nombre: 'Texto pegado', texto }]);
 }
 
 // ─────────────────────────────────────────────
-//  Registros .json (crear_cotizacion_pdf deja uno junto a cada cotización y cuenta de cobro)
+//  Registros JSON (crear_cotizacion_pdf los deja junto a cada documento, o Claude los pega aquí)
 //    { registro: 'cotizacion', clave, Proyecto, Cliente, Valor, Pagos: [{concepto, valor}], ... }
 //    { registro: 'cuenta_de_cobro', clave_cotizacion, concepto, valor, remitida, pagada?, recibido? }
+//    { registro: 'gasto', fecha, valor, categoria, descripcion, proveedor?, clave_cotizacion?, clave? }
 //  Una cotización se identifica por su Clave: reimportarla actualiza el mismo registro.
+//  Un gasto con clave (ej. número de factura) también se actualiza en lugar de duplicarse.
 // ─────────────────────────────────────────────
 let importPlan = [];
 
@@ -1776,21 +2080,41 @@ const normTxt = s => String(s || '').trim().toLowerCase();
 const numStr = v => (v === undefined || v === null || v === '') ? '' : String(v).replace(/[^\d.-]/g, '');
 const isoDate = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '';
 
-async function importRegistros(files) {
-  const items = [];
-  for (const f of files) {
-    try {
-      const parsed = JSON.parse(await f.text());
-      (Array.isArray(parsed) ? parsed : [parsed]).forEach(r => items.push({ file: f.name, r }));
-    } catch (err) {
-      items.push({ file: f.name, error: 'No es un JSON válido' });
+// Acepta un objeto, un arreglo, o varios objetos JSON seguidos (uno por línea o pegados)
+function parseRegistros(texto) {
+  try {
+    const p = JSON.parse(texto);
+    return Array.isArray(p) ? p : [p];
+  } catch (e) {
+    const out = [];
+    let depth = 0, start = -1, inStr = false, escp = false;
+    for (let i = 0; i < texto.length; i++) {
+      const c = texto[i];
+      if (inStr) { if (escp) escp = false; else if (c === '\\') escp = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === '{') { if (depth++ === 0) start = i; }
+      else if (c === '}' && --depth === 0) out.push(JSON.parse(texto.slice(start, i + 1)));
     }
+    if (!out.length) throw e;
+    return out;
   }
+}
+
+function importRegistros(textos) {
+  const items = [];
+  textos.forEach(({ nombre, texto }) => {
+    try {
+      parseRegistros(texto).forEach(r => items.push({ file: nombre, r }));
+    } catch (err) {
+      items.push({ file: nombre, error: 'No es un JSON válido' });
+    }
+  });
 
   const clavesLote = new Map(); // clave → item de cotización en este mismo lote
   items.forEach(it => {
     if (it.error) return;
     const r = it.r;
+    if (!r || typeof r !== 'object') { it.error = 'Registro vacío'; return; }
     if (r.registro === 'cotizacion') {
       if (!r.clave || !String(r.Proyecto || '').trim()) { it.error = 'Faltan la clave o el proyecto'; return; }
       it.kind = 'cot';
@@ -1799,15 +2123,24 @@ async function importRegistros(files) {
     } else if (r.registro === 'cuenta_de_cobro') {
       if (!numStr(r.valor)) { it.error = 'La cuenta de cobro no tiene valor'; return; }
       it.kind = 'cc';
+    } else if (r.registro === 'gasto') {
+      if (!numStr(r.valor) || !isoDate(r.fecha)) { it.error = 'El gasto necesita valor y fecha (AAAA-MM-DD)'; return; }
+      it.kind = 'gasto';
+      it.gIdx = r.clave ? gastos.findIndex(g => g.Clave === r.clave) : -1;
     } else {
-      it.error = 'Tipo de registro desconocido (se espera "cotizacion" o "cuenta_de_cobro")';
+      it.error = 'Tipo de registro desconocido (se espera "cotizacion", "cuenta_de_cobro" o "gasto")';
     }
   });
+  // Cuentas y gastos se enlazan a su cotización por clave: en la nube o en este mismo lote
   items.forEach(it => {
-    if (it.kind !== 'cc') return;
+    if (it.kind !== 'cc' && it.kind !== 'gasto') return;
     const clave = it.r.clave_cotizacion;
     it.idx = clave ? data.findIndex(d => d.Clave === clave) : -1;
     it.enLote = clave && it.idx < 0 && clavesLote.has(clave) ? clave : '';
+    if (it.kind === 'gasto' && it.gIdx >= 0 && !clave) {
+      const actual = data.findIndex(d => d._id && d._id === gastos[it.gIdx].ProyectoId);
+      it.idx = actual;
+    }
   });
 
   importPlan = items;
@@ -1835,21 +2168,26 @@ function renderImport() {
       const accion = it.idx >= 0 ? 'Se actualiza' : 'Se crea';
       const hitos = (r.Pagos || []).length;
       return `<div class="import-item"><strong>📄 ${esc(r.Proyecto)}</strong>
-        <span>${accion} · ${esc(r.Cliente || r['Razón social'] || 'sin cliente')} · $${formatMoney(parseFloat(numStr(r.Valor)) || 0)}${hitos ? ` · ${hitos} hito(s) de pago` : ''}</span></div>`;
+        <span>Cotización · ${accion} · ${esc(r.Cliente || r['Razón social'] || 'sin cliente')} · $${formatMoney(parseFloat(numStr(r.Valor)) || 0)}${hitos ? ` · ${hitos} hito(s) de pago` : ''}</span></div>`;
     }
     const destino = it.idx >= 0
-      ? `<span>Va a: ${esc(data[it.idx].Proyecto)}</span>`
+      ? `<span>Proyecto: ${esc(data[it.idx].Proyecto)}</span>`
       : it.enLote
-        ? `<span>Va a la cotización que se importa en este mismo lote</span>`
-        : `<label class="import-pick">Escoge el proyecto:
-            <select data-n="${n}"><option value="">— Sin asignar (se omite) —</option>${opts}</select></label>`;
+        ? `<span>Proyecto: la cotización que se importa en este mismo lote</span>`
+        : `<label class="import-pick">${it.kind === 'gasto' ? 'Asignar a un proyecto (opcional):' : 'Escoge el proyecto:'}
+            <select data-n="${n}"><option value="">${it.kind === 'gasto' ? 'General (sin proyecto)' : '— Sin asignar (se omite) —'}</option>${opts}</select></label>`;
+    if (it.kind === 'gasto') {
+      return `<div class="import-item"><strong>🧾 ${esc(r.descripcion || r.categoria || 'Gasto')} · −$${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
+        <span>Gasto · ${it.gIdx >= 0 ? 'Se actualiza' : 'Se crea'} · ${formatDate(r.fecha)} · ${esc(CATEGORIAS_GASTO.find(c => normTxt(c) === normTxt(r.categoria)) || 'Otros')}${r.proveedor ? ' · ' + esc(r.proveedor) : ''}</span>${destino}</div>`;
+    }
     return `<div class="import-item"><strong>💰 ${esc(r.concepto || 'Cuenta de cobro')} · $${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
-      <span>Remitida ${formatDate(isoDate(r.remitida) || hoy())}${r.pagada ? ` · pagada ${formatDate(isoDate(r.pagada))}` : ''}</span>${destino}</div>`;
+      <span>Cuenta de cobro · remitida ${formatDate(isoDate(r.remitida) || hoy())}${r.pagada ? ` · pagada ${formatDate(isoDate(r.pagada))}` : ''}</span>${destino}</div>`;
   }).join('') || '<p>No hay registros.</p>';
 
   $('#import-body').querySelectorAll('select[data-n]').forEach(sel => sel.addEventListener('change', () => {
     importPlan[+sel.dataset.n].idx = sel.value === '' ? -1 : +sel.value;
   }));
+  $('#import-apply').style.display = '';
   $('#import-apply').disabled = !importPlan.some(it => !it.error);
 }
 
@@ -1903,31 +2241,57 @@ function aplicarCuenta(d, r) {
   return true;
 }
 
+function gastoDesdeRegistro(r, prev, proyectoId) {
+  const cat = CATEGORIAS_GASTO.find(c => normTxt(c) === normTxt(r.categoria)) || 'Otros';
+  return {
+    ...(prev || {}),
+    _id: prev?._id || nuevoIdGasto(),
+    Fecha: isoDate(r.fecha),
+    Valor: numStr(r.valor),
+    'Categoría': cat,
+    'Descripción': String(r.descripcion || '').trim(),
+    Proveedor: String(r.proveedor || prev?.Proveedor || '').trim(),
+    ProyectoId: proyectoId || '',
+    ...(r.clave ? { Clave: String(r.clave) } : {})
+  };
+}
+
 function applyImport() {
-  let creadas = 0, actualizadas = 0, cuentas = 0, omitidas = 0;
+  let creadas = 0, actualizadas = 0, cuentas = 0, nGastos = 0, omitidas = 0;
   const porClave = new Map();
   importPlan.filter(it => it.kind === 'cot').forEach(it => {
     const prev = it.idx >= 0 ? data[it.idx] : null;
     const reg = cotizacionDesdeRegistro(it.r, prev);
+    if (!reg._id && currentUser) reg._id = cloud.newId();
+    if (!reg._id) reg._id = 'local-' + Math.random().toString(36).slice(2, 10);
     if (prev) { data[it.idx] = reg; actualizadas++; } else { data.push(reg); creadas++; }
     porClave.set(it.r.clave, reg);
   });
+  const destino = it => it.enLote ? porClave.get(it.enLote) : it.idx >= 0 ? data[it.idx] : null;
   importPlan.filter(it => it.kind === 'cc').forEach(it => {
-    const d = it.enLote ? porClave.get(it.enLote) : it.idx >= 0 ? data[it.idx] : null;
+    const d = destino(it);
     if (!d) { omitidas++; return; }
     if (aplicarCuenta(d, it.r)) cuentas++; else omitidas++;
+  });
+  importPlan.filter(it => it.kind === 'gasto').forEach(it => {
+    const prev = it.gIdx >= 0 ? gastos[it.gIdx] : null;
+    const g = gastoDesdeRegistro(it.r, prev, destino(it)?._id);
+    if (prev) gastos[it.gIdx] = g; else gastos.push(g);
+    nGastos++;
   });
   omitidas += importPlan.filter(it => it.error).length;
 
   closeImport();
   saveData();
+  saveGastos();
   render();
   const partes = [];
   if (creadas) partes.push(`${creadas} cotización(es) creada(s)`);
   if (actualizadas) partes.push(`${actualizadas} actualizada(s)`);
   if (cuentas) partes.push(`${cuentas} cuenta(s) de cobro`);
+  if (nGastos) partes.push(`${nGastos} gasto(s)`);
   if (omitidas) partes.push(`${omitidas} omitido(s)`);
-  toast(partes.join(' · ') || 'Nada que importar', !creadas && !actualizadas && !cuentas);
+  toast(partes.join(' · ') || 'Nada que importar', !creadas && !actualizadas && !cuentas && !nGastos);
 }
 
 // ── Toast ──

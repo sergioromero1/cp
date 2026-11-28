@@ -35,7 +35,7 @@
           class="hide-mobile">Análisis</span></button>
       <button class="btn btn-secondary" id="btn-export" title="Exportar CSV">⬇ <span
           class="hide-mobile">Exportar</span></button>
-      <button class="btn btn-secondary" id="btn-import" title="Importar CSV o registros .json">⬆ <span
+      <button class="btn btn-secondary" id="btn-import" title="Importar CSV, archivos .json o registros pegados">⬆ <span
           class="hide-mobile">Importar</span></button>
       <input type="file" id="file-import" accept=".csv,.json" multiple style="display:none">
       <button class="btn btn-primary" id="btn-new">＋ <span class="hide-mobile">Nueva</span></button>
@@ -56,7 +56,8 @@
   <div class="view-tabs">
     <button class="view-tab active" data-view="cotizaciones">📋 Cotizaciones</button>
     <button class="view-tab" data-view="cobros">💰 Cobros <span class="tab-badge" id="tab-cobros-badge"></span></button>
-    <button class="view-tab" data-view="flujo">📈 Flujo de caja</button>
+    <button class="view-tab" data-view="gastos">🧾 Gastos</button>
+    <button class="view-tab" data-view="flujo">📈 <span class="tab-largo">Flujo de caja</span><span class="tab-corto">Flujo</span></button>
   </div>
 
   <!-- ── Funnel ── -->
@@ -148,6 +149,9 @@
 
   <!-- ── Vista Cobros ── -->
   <div class="cobros-view view-hidden" id="cobros-view"></div>
+
+  <!-- ── Vista Gastos ── -->
+  <div class="gastos-view view-hidden" id="gastos-view"></div>
 
   <!-- ── Vista Flujo de caja ── -->
   <div class="flujo-view view-hidden" id="flujo-view"></div>
