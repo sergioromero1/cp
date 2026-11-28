@@ -1719,3 +1719,13 @@ body.signed-in .user-chip { display: flex; }
   .data-table th:nth-child(6), .data-table td:nth-child(6) { display: none; }
   .data-table tbody td.cell-proyecto { min-width: 140px; }
 }
+
+/* ── Importar registros (.json) ── */
+#import-body { display: flex; flex-direction: column; gap: .6rem; max-height: 60vh; overflow-y: auto; }
+.import-item { display: flex; flex-direction: column; gap: .2rem; padding: .7rem .85rem; border: 1px solid var(--border); border-radius: 10px; font-size: .85rem; min-width: 0; }
+.import-item strong { font-size: .9rem; overflow-wrap: anywhere; }
+.import-item span { color: var(--text-muted); overflow-wrap: anywhere; }
+.import-item.error { border-color: var(--perdida); }
+.import-pick { display: flex; flex-direction: column; gap: .3rem; margin-top: .3rem; color: var(--text-muted); }
+.import-pick select { width: 100%; max-width: 100%; padding: .45rem; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-card); color: inherit; font: inherit; }
+#import-apply:disabled { opacity: .5; cursor: not-allowed; }

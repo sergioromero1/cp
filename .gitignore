@@ -1,0 +1,8 @@
+# Datos de clientes y exportaciones: nunca en git (el repo es público en GitHub Pages)
+*.csv
+*.pdf
+*.json
+!.claude/launch.json
+cots/
+*.stackdump
+.claude/settings.local.json

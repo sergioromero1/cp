@@ -1305,7 +1305,9 @@ function bindEvents() {
   $('#btn-new').addEventListener('click', () => openModal());
   $('#btn-export').addEventListener('click', exportCSV);
   $('#btn-import').addEventListener('click', () => $('#file-import').click());
-  $('#file-import').addEventListener('change', importCSV);
+  $('#file-import').addEventListener('change', importFiles);
+  $('#import-apply').addEventListener('click', applyImport);
+  ['#import-close', '#import-cancel'].forEach(s => $(s).addEventListener('click', closeImport));
 
   // Toggle insights
   $('#btn-insights').addEventListener('click', () => {
@@ -1724,9 +1726,7 @@ function exportCSV() {
 }
 
 // ── Import CSV ── el archivo reemplaza los datos de la cuenta; las filas con ID actualizan su registro
-function importCSV(e) {
-  const file = e.target.files[0];
-  if (!file) return;
+function importCSV(file) {
   const reader = new FileReader();
   reader.onload = (ev) => {
     const imported = parseCSV(ev.target.result);
@@ -1748,7 +1748,186 @@ function importCSV(e) {
     toast(`${imported.length} cotizaciones importadas`);
   };
   reader.readAsText(file, 'UTF-8');
+}
+
+// ── Importar ── un CSV reemplaza los datos; uno o varios .json son registros sueltos
+function importFiles(e) {
+  const files = [...e.target.files];
   e.target.value = '';
+  if (!files.length) return;
+  const csvs = files.filter(f => /\.csv$/i.test(f.name));
+  if (csvs.length) {
+    if (files.length > 1) { toast('Importa el CSV solo, sin otros archivos', true); return; }
+    importCSV(csvs[0]);
+    return;
+  }
+  importRegistros(files);
+}
+
+// ─────────────────────────────────────────────
+//  Registros .json (crear_cotizacion_pdf deja uno junto a cada cotización y cuenta de cobro)
+//    { registro: 'cotizacion', clave, Proyecto, Cliente, Valor, Pagos: [{concepto, valor}], ... }
+//    { registro: 'cuenta_de_cobro', clave_cotizacion, concepto, valor, remitida, pagada?, recibido? }
+//  Una cotización se identifica por su Clave: reimportarla actualiza el mismo registro.
+// ─────────────────────────────────────────────
+let importPlan = [];
+
+const normTxt = s => String(s || '').trim().toLowerCase();
+const numStr = v => (v === undefined || v === null || v === '') ? '' : String(v).replace(/[^\d.-]/g, '');
+const isoDate = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : '';
+
+async function importRegistros(files) {
+  const items = [];
+  for (const f of files) {
+    try {
+      const parsed = JSON.parse(await f.text());
+      (Array.isArray(parsed) ? parsed : [parsed]).forEach(r => items.push({ file: f.name, r }));
+    } catch (err) {
+      items.push({ file: f.name, error: 'No es un JSON válido' });
+    }
+  }
+
+  const clavesLote = new Map(); // clave → item de cotización en este mismo lote
+  items.forEach(it => {
+    if (it.error) return;
+    const r = it.r;
+    if (r.registro === 'cotizacion') {
+      if (!r.clave || !String(r.Proyecto || '').trim()) { it.error = 'Faltan la clave o el proyecto'; return; }
+      it.kind = 'cot';
+      it.idx = data.findIndex(d => d.Clave === r.clave);
+      clavesLote.set(r.clave, it);
+    } else if (r.registro === 'cuenta_de_cobro') {
+      if (!numStr(r.valor)) { it.error = 'La cuenta de cobro no tiene valor'; return; }
+      it.kind = 'cc';
+    } else {
+      it.error = 'Tipo de registro desconocido (se espera "cotizacion" o "cuenta_de_cobro")';
+    }
+  });
+  items.forEach(it => {
+    if (it.kind !== 'cc') return;
+    const clave = it.r.clave_cotizacion;
+    it.idx = clave ? data.findIndex(d => d.Clave === clave) : -1;
+    it.enLote = clave && it.idx < 0 && clavesLote.has(clave) ? clave : '';
+  });
+
+  importPlan = items;
+  renderImport();
+  $('#import-overlay').classList.add('active');
+}
+
+function opcionesProyecto() {
+  return data
+    .map((d, i) => ({ d, i }))
+    .filter(({ d }) => !['Sin respuesta definitiva', 'Desistida'].includes(d.Estado))
+    .sort((a, b) => String(b.d['Fecha de envío'] || '').localeCompare(String(a.d['Fecha de envío'] || '')))
+    .map(({ d, i }) => `<option value="${i}">${esc(d.Proyecto)}${d.Cliente ? ' · ' + esc(d.Cliente) : ''} · $${formatMoney(valor(d))}</option>`)
+    .join('');
+}
+
+function renderImport() {
+  const opts = opcionesProyecto();
+  $('#import-body').innerHTML = importPlan.map((it, n) => {
+    const r = it.r || {};
+    if (it.error) {
+      return `<div class="import-item error"><strong>⚠ ${esc(it.file)}</strong><span>${esc(it.error)}. Se omite.</span></div>`;
+    }
+    if (it.kind === 'cot') {
+      const accion = it.idx >= 0 ? 'Se actualiza' : 'Se crea';
+      const hitos = (r.Pagos || []).length;
+      return `<div class="import-item"><strong>📄 ${esc(r.Proyecto)}</strong>
+        <span>${accion} · ${esc(r.Cliente || r['Razón social'] || 'sin cliente')} · $${formatMoney(parseFloat(numStr(r.Valor)) || 0)}${hitos ? ` · ${hitos} hito(s) de pago` : ''}</span></div>`;
+    }
+    const destino = it.idx >= 0
+      ? `<span>Va a: ${esc(data[it.idx].Proyecto)}</span>`
+      : it.enLote
+        ? `<span>Va a la cotización que se importa en este mismo lote</span>`
+        : `<label class="import-pick">Escoge el proyecto:
+            <select data-n="${n}"><option value="">— Sin asignar (se omite) —</option>${opts}</select></label>`;
+    return `<div class="import-item"><strong>💰 ${esc(r.concepto || 'Cuenta de cobro')} · $${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
+      <span>Remitida ${formatDate(isoDate(r.remitida) || hoy())}${r.pagada ? ` · pagada ${formatDate(isoDate(r.pagada))}` : ''}</span>${destino}</div>`;
+  }).join('') || '<p>No hay registros.</p>';
+
+  $('#import-body').querySelectorAll('select[data-n]').forEach(sel => sel.addEventListener('change', () => {
+    importPlan[+sel.dataset.n].idx = sel.value === '' ? -1 : +sel.value;
+  }));
+  $('#import-apply').disabled = !importPlan.some(it => !it.error);
+}
+
+function closeImport() {
+  $('#import-overlay').classList.remove('active');
+  importPlan = [];
+}
+
+function cotizacionDesdeRegistro(r, prev) {
+  const nuevosHitos = (r.Pagos || []).map(p => ({ concepto: String(p.concepto || ''), valor: numStr(p.valor), remitida: '', pagada: '', recibido: '' }));
+  // Se conservan los hitos que ya tienen movimiento; los planeados se reemplazan por los del registro
+  const conMovimiento = (prev?.Pagos || []).filter(p => p.remitida || p.pagada);
+  const usados = new Set(conMovimiento.map(p => normTxt(p.concepto)));
+  const fecha = isoDate(r['Fecha de envío']) || prev?.['Fecha de envío'] || hoy();
+  return {
+    ...(prev || {}),
+    Fuente: r.Fuente || prev?.Fuente || 'Otro',
+    Proyecto: String(r.Proyecto).trim(),
+    Tipo: r.Tipo || prev?.Tipo || 'Otro',
+    Cliente: r.Cliente ?? prev?.Cliente ?? '',
+    'Razón social': r['Razón social'] ?? prev?.['Razón social'] ?? '',
+    'Fecha de envío': fecha,
+    Valor: numStr(r.Valor),
+    Metraje: numStr(r.Metraje) || prev?.Metraje || '',
+    'Observación': r['Observación'] ?? prev?.['Observación'] ?? '',
+    Estado: prev?.Estado || r.Estado || 'Enviada',
+    'Fecha de último seguimiento': prev?.['Fecha de último seguimiento'] || fecha,
+    [F_ADJ]: prev?.[F_ADJ] || '',
+    Clave: r.clave,
+    Pagos: [...conMovimiento, ...nuevosHitos.filter(p => !usados.has(normTxt(p.concepto)))]
+  };
+}
+
+// Devuelve false si la cuenta ya estaba registrada igual
+function aplicarCuenta(d, r) {
+  const v = numStr(r.valor);
+  const remitida = isoDate(r.remitida) || hoy();
+  const pagos = d.Pagos || (d.Pagos = []);
+  let p = pagos.find(x => r.concepto && normTxt(x.concepto) === normTxt(r.concepto))
+    || pagos.find(x => !x.remitida && !x.pagada && numStr(x.valor) === v);
+  if (p && p.remitida === remitida && numStr(p.valor) === v && (!r.pagada || p.pagada === isoDate(r.pagada))) return false;
+  if (!p) { p = { concepto: '', valor: '', remitida: '', pagada: '', recibido: '' }; pagos.push(p); }
+  if (r.concepto && !p.concepto) p.concepto = String(r.concepto);
+  p.valor = v;
+  p.remitida = remitida;
+  if (isoDate(r.pagada)) p.pagada = isoDate(r.pagada);
+  if (r.recibido !== undefined && r.recibido !== '') p.recibido = numStr(r.recibido);
+  // Pasar una cuenta de cobro implica que el proyecto se adjudicó
+  if (d.Estado !== 'Adjudicada') d.Estado = 'Adjudicada';
+  if (!d[F_ADJ]) d[F_ADJ] = remitida;
+  return true;
+}
+
+function applyImport() {
+  let creadas = 0, actualizadas = 0, cuentas = 0, omitidas = 0;
+  const porClave = new Map();
+  importPlan.filter(it => it.kind === 'cot').forEach(it => {
+    const prev = it.idx >= 0 ? data[it.idx] : null;
+    const reg = cotizacionDesdeRegistro(it.r, prev);
+    if (prev) { data[it.idx] = reg; actualizadas++; } else { data.push(reg); creadas++; }
+    porClave.set(it.r.clave, reg);
+  });
+  importPlan.filter(it => it.kind === 'cc').forEach(it => {
+    const d = it.enLote ? porClave.get(it.enLote) : it.idx >= 0 ? data[it.idx] : null;
+    if (!d) { omitidas++; return; }
+    if (aplicarCuenta(d, it.r)) cuentas++; else omitidas++;
+  });
+  omitidas += importPlan.filter(it => it.error).length;
+
+  closeImport();
+  saveData();
+  render();
+  const partes = [];
+  if (creadas) partes.push(`${creadas} cotización(es) creada(s)`);
+  if (actualizadas) partes.push(`${actualizadas} actualizada(s)`);
+  if (cuentas) partes.push(`${cuentas} cuenta(s) de cobro`);
+  if (omitidas) partes.push(`${omitidas} omitido(s)`);
+  toast(partes.join(' · ') || 'Nada que importar', !creadas && !actualizadas && !cuentas);
 }
 
 // ── Toast ──

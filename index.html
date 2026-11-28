@@ -35,9 +35,9 @@
           class="hide-mobile">Análisis</span></button>
       <button class="btn btn-secondary" id="btn-export" title="Exportar CSV">⬇ <span
           class="hide-mobile">Exportar</span></button>
-      <button class="btn btn-secondary" id="btn-import" title="Importar CSV">⬆ <span
+      <button class="btn btn-secondary" id="btn-import" title="Importar CSV o registros .json">⬆ <span
           class="hide-mobile">Importar</span></button>
-      <input type="file" id="file-import" accept=".csv" style="display:none">
+      <input type="file" id="file-import" accept=".csv,.json" multiple style="display:none">
       <button class="btn btn-primary" id="btn-new">＋ <span class="hide-mobile">Nueva</span></button>
       <div class="user-chip" id="user-chip">
         <img id="user-avatar" alt="" referrerpolicy="no-referrer">
@@ -255,6 +255,21 @@
         <button class="btn btn-secondary" id="btn-cancel">Cancelar</button>
         <button class="btn btn-danger" id="btn-delete" style="display:none">Eliminar</button>
         <button class="btn btn-primary" id="btn-save">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Importar registros (.json de crear_cotizacion_pdf) ── -->
+  <div class="modal-overlay" id="import-overlay">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Importar registros</h3>
+        <button class="btn-icon" id="import-close">✕</button>
+      </div>
+      <div class="modal-body" id="import-body"></div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="import-cancel">Cancelar</button>
+        <button class="btn btn-primary" id="import-apply">Aplicar</button>
       </div>
     </div>
   </div>
