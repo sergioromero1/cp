@@ -31,6 +31,10 @@ más los gastos de la empresa (generales o por proyecto) para ver el flujo neto 
   ya remitidos o pagados. Importar una cuenta de cobro marca el hito como remitido y el proyecto como Adjudicado.
 - **Gastos**: colección aparte `users/{uid}/gastos/{id}` con Fecha, Valor, Categoría, Descripción, Proveedor,
   ProyectoId (el `_id` de la cotización; vacío = gasto general) y Clave opcional (evita duplicar al reimportar).
+  **Recurrentes**: `Recurrente: 'mensual'` y `Hasta: 'AAAA-MM'` (vacío = sin fin). Se guardan una sola vez y
+  `gastosVista()` los expande en una ocurrencia por mes (mismo día, ajustado a meses cortos) desde `Fecha` hasta
+  `Hasta` o el mes actual. Todo cálculo de gastos (KPIs, flujo, margen, exportación) debe usar `gastosVista()`.
+  "Terminar este mes" pone `Hasta` = mes actual y conserva los meses pasados; eliminar borra todas las ocurrencias.
   Las mismas reglas de Firestore los cubren. Se exportan aparte con "Exportar gastos" (el CSV general no los incluye).
 
 ## Reglas de negocio

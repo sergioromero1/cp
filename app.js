@@ -1161,10 +1161,10 @@ function renderFlujo() {
     });
   });
   // Salidas: gastos con fecha válida
-  const salidas = gastos.filter(g => parseDate(g.Fecha)).map(g => ({
+  const salidas = gastosVista().filter(g => parseDate(g.Fecha)).map(g => ({
     fecha: g.Fecha,
     valor: valorGasto(g),
-    descripcion: g['Descripción'] || g['Categoría'] || 'Gasto',
+    descripcion: (g._base ? '🔁 ' : '') + (g['Descripción'] || g['Categoría'] || 'Gasto'),
     categoria: g['Categoría'] || 'Otros',
     proyecto: g.ProyectoId ? nombreProyecto(g.ProyectoId) : ''
   }));
@@ -1355,7 +1355,39 @@ let gastosMes = '';       // filtro de mes 'AAAA-MM' ('' = todos)
 
 function valorGasto(g) { return parseFloat(g.Valor) || 0; }
 function mesDe(fecha) { return /^\d{4}-\d{2}/.test(fecha || '') ? fecha.slice(0, 7) : ''; }
-function gastosDeProyecto(d) { return d._id ? gastos.filter(g => g.ProyectoId === d._id) : []; }
+function gastosDeProyecto(d) { return d._id ? gastosVista().filter(g => g.ProyectoId === d._id) : []; }
+
+// ── Gastos recurrentes ──
+// Un gasto con Recurrente = 'mensual' se guarda una sola vez: su Fecha es el primer mes y se repite el mismo
+// día de cada mes hasta 'Hasta' (AAAA-MM, inclusive) o, si no tiene fin, hasta el mes actual.
+// Terminarlo (poner Hasta) conserva los meses ya contados; eliminarlo borra también los anteriores.
+function esRecurrente(g) { return g.Recurrente === 'mensual'; }
+function recurrenteActivo(g) { return esRecurrente(g) && (!g.Hasta || g.Hasta >= hoy().slice(0, 7)); }
+function sumarMes(ym, n) {
+  let [y, m] = ym.split('-').map(Number);
+  m += n;
+  y += Math.floor((m - 1) / 12);
+  m = (((m - 1) % 12) + 12) % 12 + 1;
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+function labelYM(ym) { return ym ? `${MESES_FULL[parseInt(ym.slice(5)) - 1]} ${ym.slice(0, 4)}` : ''; }
+
+// Gastos tal como cuentan en cada mes: los recurrentes se expanden en una ocurrencia por mes
+function gastosVista() {
+  const limite = hoy().slice(0, 7);
+  const out = [];
+  gastos.forEach(g => {
+    if (!esRecurrente(g) || !mesDe(g.Fecha)) { out.push(g); return; }
+    const fin = g.Hasta && g.Hasta < limite ? g.Hasta : limite;
+    const dia = parseInt(g.Fecha.slice(8, 10)) || 1;
+    for (let ym = mesDe(g.Fecha), n = 0; ym <= fin && n < 600; ym = sumarMes(ym, 1), n++) {
+      const [y, m] = ym.split('-').map(Number);
+      const dd = Math.min(dia, new Date(y, m, 0).getDate());
+      out.push({ ...g, Fecha: `${ym}-${String(dd).padStart(2, '0')}`, _base: g._id });
+    }
+  });
+  return out;
+}
 function nombreProyecto(id) { const d = data.find(x => x._id === id); return d ? d.Proyecto : ''; }
 function nuevoIdGasto() { return currentUser ? cloud.newId('gastos') : 'local-' + Math.random().toString(36).slice(2, 10); }
 
@@ -1368,17 +1400,28 @@ function opcionesProyectoGasto(sel) {
 }
 
 let limpiarFormGasto = false; // true tras guardar/cancelar: el formulario vuelve a quedar vacío
-const CAMPOS_FORM_GASTO = ['g-fecha', 'g-valor', 'g-categoria', 'g-proyecto', 'g-descripcion', 'g-proveedor'];
+const CAMPOS_FORM_GASTO = ['g-fecha', 'g-valor', 'g-categoria', 'g-proyecto', 'g-descripcion', 'g-proveedor', 'g-hasta'];
 
 function renderGastos() {
   // Si llegan datos de la nube mientras se escribe, se conserva lo digitado en el formulario
   const form = $('#gasto-form');
   const borrador = !limpiarFormGasto && form && form.dataset.editId === String(gastoEditId || '')
-    ? Object.fromEntries(CAMPOS_FORM_GASTO.map(id => [id, $('#' + id).value])) : null;
+    ? { ...Object.fromEntries(CAMPOS_FORM_GASTO.map(id => [id, $('#' + id).value])), rec: $('#g-recurrente').checked } : null;
   limpiarFormGasto = false;
   renderGastosHTML();
   $('#gasto-form').dataset.editId = gastoEditId || '';
-  if (borrador) CAMPOS_FORM_GASTO.forEach(id => { $('#' + id).value = borrador[id]; });
+  if (borrador) {
+    CAMPOS_FORM_GASTO.forEach(id => { $('#' + id).value = borrador[id]; });
+    $('#g-recurrente').checked = borrador.rec;
+  }
+  actualizarCamposRecurrente();
+}
+
+function actualizarCamposRecurrente() {
+  const rec = $('#g-recurrente')?.checked;
+  $('#g-hasta-wrap')?.toggleAttribute('hidden', !rec);
+  const etiqueta = $('#g-fecha-label');
+  if (etiqueta) etiqueta.textContent = rec ? 'Desde (primer cobro)' : 'Fecha';
 }
 
 function renderGastosHTML() {
@@ -1387,13 +1430,15 @@ function renderGastosHTML() {
   const hoyStr = hoy();
   const mesActual = hoyStr.slice(0, 7), anioActual = hoyStr.slice(0, 4);
   const sum = list => list.reduce((s, g) => s + valorGasto(g), 0);
-  const delMes = gastos.filter(g => mesDe(g.Fecha) === mesActual);
-  const delAnio = gastos.filter(g => (g.Fecha || '').startsWith(anioActual));
+  const vista = gastosVista();
+  const delMes = vista.filter(g => mesDe(g.Fecha) === mesActual);
+  const delAnio = vista.filter(g => (g.Fecha || '').startsWith(anioActual));
   const asignados = delAnio.filter(g => g.ProyectoId);
+  const recMes = delMes.filter(g => g._base);
 
   const kpis = `
     <div class="flujo-kpis">
-      <div class="flujo-kpi"><div class="label">Gastos este mes</div><div class="value gasto-txt">$${formatMoney(sum(delMes))}</div><div class="sub">${delMes.length} registro${delMes.length === 1 ? '' : 's'} · ${MESES_FULL[parseInt(mesActual.slice(5)) - 1]}</div></div>
+      <div class="flujo-kpi"><div class="label">Gastos este mes</div><div class="value gasto-txt">$${formatMoney(sum(delMes))}</div><div class="sub">${delMes.length} registro${delMes.length === 1 ? '' : 's'} · ${MESES_FULL[parseInt(mesActual.slice(5)) - 1]}${recMes.length ? ` · 🔁 $${formatMoneyShort(sum(recMes))} recurrentes` : ''}</div></div>
       <div class="flujo-kpi"><div class="label">Gastos ${anioActual}</div><div class="value gasto-txt">$${formatMoney(sum(delAnio))}</div><div class="sub">${delAnio.length} registro${delAnio.length === 1 ? '' : 's'}</div></div>
       <div class="flujo-kpi"><div class="label">Asignados a proyectos</div><div class="value">$${formatMoney(sum(asignados))}</div><div class="sub">${anioActual} · el resto son gastos generales</div></div>
       <div class="flujo-kpi"><div class="label">Generales</div><div class="value">$${formatMoney(sum(delAnio) - sum(asignados))}</div><div class="sub">${anioActual} · sin proyecto</div></div>
@@ -1404,15 +1449,19 @@ function renderGastosHTML() {
     <div class="insight-card gasto-form" id="gasto-form">
       <h3>${g0 ? 'Editar gasto' : 'Registrar gasto'}</h3>
       <div class="gasto-grid">
-        <label>Fecha<input type="date" id="g-fecha" value="${v('Fecha', hoyStr)}"></label>
+        <label><span id="g-fecha-label">Fecha</span><input type="date" id="g-fecha" value="${v('Fecha', hoyStr)}"></label>
         <label>Valor<input type="number" id="g-valor" placeholder="0" value="${v('Valor')}"></label>
         <label>Categoría<select id="g-categoria">${CATEGORIAS_GASTO.map(c => `<option ${(g0 ? g0['Categoría'] : '') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
         <label>Proyecto<select id="g-proyecto">${opcionesProyectoGasto(g0?.ProyectoId || '')}</select></label>
         <label class="gasto-desc">Descripción<input type="text" id="g-descripcion" placeholder="Ej. Ensayo de esclerometría, transporte a Cali…" value="${v('Descripción')}"></label>
         <label>Proveedor<input type="text" id="g-proveedor" placeholder="Opcional" value="${v('Proveedor')}"></label>
+        <label class="gasto-check"><input type="checkbox" id="g-recurrente" ${g0 && esRecurrente(g0) ? 'checked' : ''}> 🔁 Se repite cada mes</label>
+        <label id="g-hasta-wrap" hidden>Hasta (opcional, inclusive)<input type="month" id="g-hasta" value="${v('Hasta')}"></label>
       </div>
+      ${g0 && esRecurrente(g0) ? `<p class="gasto-nota">Se cuenta cada mes desde ${labelYM(mesDe(g0.Fecha))}${g0.Hasta ? ` hasta ${labelYM(g0.Hasta)}` : ', sin fecha de fin'}. Al terminarlo se conservan los meses ya contados.</p>` : ''}
       <div class="gasto-actions">
         ${g0 ? '<button class="btn btn-secondary" data-gasto="cancelar">Cancelar</button><button class="btn btn-danger" data-gasto="eliminar">Eliminar</button>' : ''}
+        ${g0 && recurrenteActivo(g0) ? '<button class="btn btn-secondary" data-gasto="terminar" title="Deja de repetirse desde el próximo mes">⏹ Terminar este mes</button>' : ''}
         <button class="btn btn-primary" data-gasto="guardar">${g0 ? 'Guardar cambios' : '＋ Agregar gasto'}</button>
       </div>
     </div>`;
@@ -1433,13 +1482,28 @@ function renderGastosHTML() {
         </div>`).join('') : '<p class="gasto-vacio">Aún no hay gastos este año.</p>'}
     </div>`;
 
+  // Gastos recurrentes: activos primero
+  const recurrentes = gastos.filter(esRecurrente)
+    .sort((a, b) => (recurrenteActivo(b) - recurrenteActivo(a)) || valorGasto(b) - valorGasto(a));
+  const totalRecActivo = sum(recurrentes.filter(recurrenteActivo));
+  const tarjetaRec = recurrentes.length ? `
+    <div class="insight-card gastos-rec">
+      <h3>🔁 Recurrentes <span class="card-hint">$${formatMoney(totalRecActivo)} / mes activos</span></h3>
+      ${recurrentes.map(g => `
+        <div class="gasto-rec-row ${recurrenteActivo(g) ? '' : 'terminado'} ${g._id === gastoEditId ? 'editando' : ''}" data-gasto-id="${esc(g._id)}" title="Clic para editar">
+          <span class="gasto-rec-nombre">${esc(g['Descripción'] || g['Categoría'] || 'Gasto')}</span>
+          <span class="gasto-rec-desde">${recurrenteActivo(g) ? `desde ${labelYM(mesDe(g.Fecha))}${g.Hasta ? ` · hasta ${labelYM(g.Hasta)}` : ''}` : `terminado en ${labelYM(g.Hasta)}`}</span>
+          <strong class="gasto-txt">$${formatMoney(valorGasto(g))}</strong>
+        </div>`).join('')}
+    </div>` : '';
+
   // Listado por mes (más reciente primero)
-  const meses = [...new Set(gastos.map(g => mesDe(g.Fecha)).filter(Boolean))].sort().reverse();
+  const meses = [...new Set(vista.map(g => mesDe(g.Fecha)).filter(Boolean))].sort().reverse();
   if (gastosMes && !meses.includes(gastosMes)) gastosMes = '';
-  const labelMes = k => `${MESES_FULL[parseInt(k.slice(5)) - 1]} ${k.slice(0, 4)}`;
+  const labelMes = labelYM;
   const visibles = meses.filter(k => !gastosMes || k === gastosMes);
   const listado = visibles.map(k => {
-    const items = gastos.filter(g => mesDe(g.Fecha) === k).sort((a, b) => (b.Fecha || '').localeCompare(a.Fecha || ''));
+    const items = vista.filter(g => mesDe(g.Fecha) === k).sort((a, b) => (b.Fecha || '').localeCompare(a.Fecha || ''));
     return `
       <div class="flujo-month">
         <div class="flujo-month-head">
@@ -1447,9 +1511,9 @@ function renderGastosHTML() {
           <div class="flujo-month-tot"><strong class="gasto-txt">$${formatMoney(sum(items))}</strong><span>${items.length} gasto${items.length === 1 ? '' : 's'}</span></div>
         </div>
         <div class="flujo-rows">${items.map(g => `
-          <div class="flujo-row gasto-row ${g._id === gastoEditId ? 'editando' : ''}" data-gasto-id="${esc(g._id)}" title="Clic para editar">
+          <div class="flujo-row gasto-row ${g._id === gastoEditId ? 'editando' : ''}" data-gasto-id="${esc(g._id)}" title="${g._base ? 'Gasto recurrente: clic para editar o terminar' : 'Clic para editar'}">
             <span class="flujo-fecha">${formatDate(g.Fecha)}</span>
-            <span class="flujo-proy">${esc(g['Descripción'] || g['Categoría'] || 'Gasto')}
+            <span class="flujo-proy">${g._base ? '<span class="rec-badge" title="Se repite cada mes">🔁</span> ' : ''}${esc(g['Descripción'] || g['Categoría'] || 'Gasto')}
               <span class="flujo-concepto">· ${esc(g['Categoría'] || 'Otros')}${g.ProyectoId ? ` · ${esc(nombreProyecto(g.ProyectoId) || 'proyecto eliminado')}` : ''}${g.Proveedor ? ` · ${esc(g.Proveedor)}` : ''}</span></span>
             <span class="flujo-monto"><strong class="gasto-txt">−$${formatMoney(valorGasto(g))}</strong></span>
           </div>`).join('')}
@@ -1466,7 +1530,7 @@ function renderGastosHTML() {
       <button class="btn btn-secondary" data-gasto="exportar" title="Descargar los gastos en CSV">⬇ Exportar gastos</button>
     </div>`;
 
-  gastosView.innerHTML = kpis + `<div class="gastos-top">${form}${categorias}</div>` + toolbar
+  gastosView.innerHTML = kpis + `<div class="gastos-top">${form}<div class="gastos-lado">${categorias}${tarjetaRec}</div></div>` + toolbar
     + `<div class="flujo-detalle">${listado || '<div class="empty-state"><div class="icon">🧾</div><p>Aún no hay gastos registrados.</p></div>'}</div>`;
 }
 
@@ -1475,13 +1539,18 @@ function guardarGasto() {
   const fecha = $('#g-fecha').value;
   if (!parseFloat(valorG)) { toast('Indica el valor del gasto', true); $('#g-valor').focus(); return; }
   if (!isoDate(fecha)) { toast('Indica la fecha del gasto', true); $('#g-fecha').focus(); return; }
+  const rec = $('#g-recurrente').checked;
+  const hasta = rec ? $('#g-hasta').value : '';
+  if (hasta && hasta < mesDe(fecha)) { toast('"Hasta" no puede ser antes del primer mes', true); $('#g-hasta').focus(); return; }
   const campos = {
     Fecha: fecha,
     Valor: valorG,
     'Categoría': $('#g-categoria').value,
     'Descripción': $('#g-descripcion').value.trim(),
     Proveedor: $('#g-proveedor').value.trim(),
-    ProyectoId: $('#g-proyecto').value
+    ProyectoId: $('#g-proyecto').value,
+    Recurrente: rec ? 'mensual' : '',
+    Hasta: hasta
   };
   const i = gastoEditId ? gastos.findIndex(g => g._id === gastoEditId) : -1;
   if (i >= 0) { gastos[i] = { ...gastos[i], ...campos }; toast('Gasto actualizado'); }
@@ -1492,8 +1561,24 @@ function guardarGasto() {
   render();
 }
 
+// Deja de repetir un gasto recurrente: el mes actual es el último que cuenta
+function terminarGasto() {
+  const g = gastos.find(x => x._id === gastoEditId);
+  if (!g || !esRecurrente(g)) return;
+  g.Hasta = hoy().slice(0, 7) < mesDe(g.Fecha) ? mesDe(g.Fecha) : hoy().slice(0, 7);
+  gastoEditId = null;
+  limpiarFormGasto = true;
+  saveGastos();
+  render();
+  toast(`Recurrente terminado: último mes ${labelYM(g.Hasta)}`);
+}
+
 function eliminarGasto() {
-  if (!gastoEditId || !confirm('¿Eliminar este gasto?')) return;
+  const g = gastos.find(x => x._id === gastoEditId);
+  const msg = g && esRecurrente(g)
+    ? 'Este gasto se repite cada mes. Eliminarlo también lo quita de los meses anteriores.\n\nSi solo quieres que deje de repetirse, usa "Terminar este mes".\n\n¿Eliminarlo de todas formas?'
+    : '¿Eliminar este gasto?';
+  if (!gastoEditId || !confirm(msg)) return;
   gastos = gastos.filter(g => g._id !== gastoEditId);
   gastoEditId = null;
   limpiarFormGasto = true;
@@ -1504,10 +1589,11 @@ function eliminarGasto() {
 
 function exportGastosCSV() {
   if (!gastos.length) { toast('No hay gastos para exportar', true); return; }
-  const cols = ['Fecha', 'Valor', 'Categoría', 'Descripción', 'Proveedor', 'Proyecto', 'Clave'];
+  // Una fila por gasto y mes (los recurrentes salen en cada mes que cuentan)
+  const cols = ['Fecha', 'Valor', 'Categoría', 'Descripción', 'Proveedor', 'Proyecto', 'Recurrente', 'Clave'];
   const lines = [cols.map(csvField).join(',')];
-  gastos.slice().sort((a, b) => (a.Fecha || '').localeCompare(b.Fecha || '')).forEach(g => {
-    lines.push(cols.map(c => csvField(c === 'Proyecto' ? nombreProyecto(g.ProyectoId) : g[c])).join(','));
+  gastosVista().sort((a, b) => (a.Fecha || '').localeCompare(b.Fecha || '')).forEach(g => {
+    lines.push(cols.map(c => csvField(c === 'Proyecto' ? nombreProyecto(g.ProyectoId) : c === 'Recurrente' ? (g._base ? 'sí' : '') : g[c])).join(','));
   });
   const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -1524,6 +1610,7 @@ function bindGastos() {
     const accion = e.target.closest('[data-gasto]')?.dataset.gasto;
     if (accion === 'guardar') return guardarGasto();
     if (accion === 'eliminar') return eliminarGasto();
+    if (accion === 'terminar') return terminarGasto();
     if (accion === 'cancelar') { gastoEditId = null; limpiarFormGasto = true; return renderGastos(); }
     if (accion === 'exportar') return exportGastosCSV();
     const row = e.target.closest('[data-gasto-id]');
@@ -1536,6 +1623,7 @@ function bindGastos() {
   });
   gastosView.addEventListener('change', e => {
     if (e.target.id === 'gastos-mes') { gastosMes = e.target.value; renderGastos(); }
+    if (e.target.id === 'g-recurrente') actualizarCamposRecurrente();
   });
   gastosView.addEventListener('keydown', e => {
     if (e.key === 'Enter' && e.target.closest('#gasto-form') && e.target.tagName === 'INPUT') guardarGasto();
@@ -2178,7 +2266,7 @@ function renderImport() {
             <select data-n="${n}"><option value="">${it.kind === 'gasto' ? 'General (sin proyecto)' : '— Sin asignar (se omite) —'}</option>${opts}</select></label>`;
     if (it.kind === 'gasto') {
       return `<div class="import-item"><strong>🧾 ${esc(r.descripcion || r.categoria || 'Gasto')} · −$${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
-        <span>Gasto · ${it.gIdx >= 0 ? 'Se actualiza' : 'Se crea'} · ${formatDate(r.fecha)} · ${esc(CATEGORIAS_GASTO.find(c => normTxt(c) === normTxt(r.categoria)) || 'Otros')}${r.proveedor ? ' · ' + esc(r.proveedor) : ''}</span>${destino}</div>`;
+        <span>Gasto${r.recurrente ? ' 🔁 cada mes' + (r.hasta ? ' hasta ' + esc(r.hasta) : '') : ''} · ${it.gIdx >= 0 ? 'Se actualiza' : 'Se crea'} · ${formatDate(r.fecha)} · ${esc(CATEGORIAS_GASTO.find(c => normTxt(c) === normTxt(r.categoria)) || 'Otros')}${r.proveedor ? ' · ' + esc(r.proveedor) : ''}</span>${destino}</div>`;
     }
     return `<div class="import-item"><strong>💰 ${esc(r.concepto || 'Cuenta de cobro')} · $${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
       <span>Cuenta de cobro · remitida ${formatDate(isoDate(r.remitida) || hoy())}${r.pagada ? ` · pagada ${formatDate(isoDate(r.pagada))}` : ''}</span>${destino}</div>`;
@@ -2252,6 +2340,8 @@ function gastoDesdeRegistro(r, prev, proyectoId) {
     'Descripción': String(r.descripcion || '').trim(),
     Proveedor: String(r.proveedor || prev?.Proveedor || '').trim(),
     ProyectoId: proyectoId || '',
+    Recurrente: r.recurrente === undefined ? (prev?.Recurrente || '') : (r.recurrente ? 'mensual' : ''),
+    Hasta: r.recurrente === false ? '' : (/^\d{4}-\d{2}$/.test(String(r.hasta || '')) ? String(r.hasta) : (prev?.Hasta || '')),
     ...(r.clave ? { Clave: String(r.clave) } : {})
   };
 }
