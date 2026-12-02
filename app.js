@@ -120,7 +120,7 @@ function startSession(u) {
   $('#user-chip').title = `${u.displayName || ''} · ${u.email}`;
   firstSnapshot = true;
   unsubscribeData = cloud.subscribe(applyRemote, e => toast(`Error leyendo datos: ${e.message}`, true));
-  unsubscribeGastos = cloud.subscribe(applyRemoteGastos, e => toast(`Error leyendo gastos: ${e.message}`, true), 'gastos');
+  unsubscribeGastos = cloud.subscribe(applyRemoteGastos, e => toast(`Error leyendo costos: ${e.message}`, true), 'gastos');
 }
 
 function endSession() {
@@ -224,7 +224,7 @@ function saveGastos() {
   const deletes = [...syncedGastos.keys()].filter(id => !current.has(id));
   deletes.forEach(id => syncedGastos.delete(id));
   if (!upserts.length && !deletes.length) return;
-  cloud.commit(upserts, deletes, 'gastos').catch(e => toast(`Error guardando gastos: ${e.message}`, true));
+  cloud.commit(upserts, deletes, 'gastos').catch(e => toast(`Error guardando costos: ${e.message}`, true));
 }
 
 // ─────────────────────────────────────────────
@@ -1050,8 +1050,8 @@ function renderCobros() {
     const saldos = [
       r.remitido ? `<span class="saldo cobrar">Por cobrar $${formatMoneyShort(r.remitido)}</span>` : '',
       r.porEjecutar ? `<span class="saldo ejecutar">Por ejecutar $${formatMoneyShort(r.porEjecutar)}</span>` : '',
-      gastoProy ? `<span class="saldo gasto" title="Gastos asignados a este proyecto en la pestaña Gastos">Gastos $${formatMoneyShort(gastoProy)}</span>` : '',
-      gastoProy ? `<span class="saldo margen ${margen < 0 ? 'negativo' : ''}" title="Recibido neto − gastos del proyecto">Margen ${margen < 0 ? '−' : ''}$${formatMoneyShort(Math.abs(margen))}${r.recibido > 0 ? ` (${Math.round((margen / r.recibido) * 100)}%)` : ''}</span>` : ''
+      gastoProy ? `<span class="saldo gasto" title="Costos asignados a este proyecto en la pestaña Costos">Costos $${formatMoneyShort(gastoProy)}</span>` : '',
+      gastoProy ? `<span class="saldo margen ${margen < 0 ? 'negativo' : ''}" title="Recibido neto − costos del proyecto">Margen ${margen < 0 ? '−' : ''}$${formatMoneyShort(Math.abs(margen))}${r.recibido > 0 ? ` (${Math.round((margen / r.recibido) * 100)}%)` : ''}</span>` : ''
     ].join('');
     const pct = r.total ? Math.min(Math.round((r.cobrado / r.total) * 100), 100) : (r.nHitos && r.nPagados === r.nHitos ? 100 : 0);
 
@@ -1164,13 +1164,13 @@ function renderFlujo() {
   const salidas = gastosVista().filter(g => parseDate(g.Fecha)).map(g => ({
     fecha: g.Fecha,
     valor: valorGasto(g),
-    descripcion: (g._base ? '🔁 ' : '') + (g['Descripción'] || g['Categoría'] || 'Gasto'),
+    descripcion: (g._base ? '🔁 ' : '') + (g['Descripción'] || g['Categoría'] || 'Costo'),
     categoria: g['Categoría'] || 'Otros',
     proyecto: g.ProyectoId ? nombreProyecto(g.ProyectoId) : ''
   }));
 
   if (!pagos.length && !salidas.length) {
-    flujoView.innerHTML = `<div class="empty-state"><div class="icon">📈</div><p>Aún no hay cuentas de cobro pagadas ni gastos.<br>Cuando registres pagos en Cobros o gastos en Gastos, verás aquí el flujo de caja mensual.</p></div>`;
+    flujoView.innerHTML = `<div class="empty-state"><div class="icon">📈</div><p>Aún no hay cuentas de cobro pagadas ni costos.<br>Cuando registres pagos en Cobros o costos en Costos, verás aquí el flujo de caja mensual.</p></div>`;
     return;
   }
 
@@ -1215,8 +1215,8 @@ function renderFlujo() {
   const summary = `
     <div class="flujo-kpis">
       <div class="flujo-kpi"><div class="label">Total Recibido</div><div class="value win">$${formatMoney(totalRecibido)}</div><div class="sub">neto en caja · ${pagos.length} pagos${totalRetencion ? ` · <span class="warn-txt" title="Retenciones descontadas del facturado">ret. $${formatMoneyShort(totalRetencion)}</span>` : ''}</div></div>
-      <div class="flujo-kpi"><div class="label">Total Gastos</div><div class="value gasto-txt">$${formatMoney(totalGasto)}</div><div class="sub">${salidas.length} gasto${salidas.length === 1 ? '' : 's'} registrados</div></div>
-      <div class="flujo-kpi"><div class="label">Flujo Neto</div><div class="value ${totalNeto < 0 ? 'gasto-txt' : 'win'}">${totalNeto < 0 ? '−' : ''}$${formatMoney(Math.abs(totalNeto))}</div><div class="sub">recibido − gastos</div></div>
+      <div class="flujo-kpi"><div class="label">Total Costos</div><div class="value gasto-txt">$${formatMoney(totalGasto)}</div><div class="sub">${salidas.length} costo${salidas.length === 1 ? '' : 's'} registrados</div></div>
+      <div class="flujo-kpi"><div class="label">Flujo Neto</div><div class="value ${totalNeto < 0 ? 'neg-txt' : 'win'}">${totalNeto < 0 ? '−' : ''}$${formatMoney(Math.abs(totalNeto))}</div><div class="sub">recibido − costos</div></div>
       <div class="flujo-kpi"><div class="label">Promedio Mensual</div><div class="value">${promedioNeto < 0 ? '−' : ''}$${formatMoney(Math.abs(promedioNeto))}</div><div class="sub">neto en ${keysAsc.length} ${keysAsc.length === 1 ? 'mes' : 'meses'}</div></div>
     </div>`;
 
@@ -1233,8 +1233,8 @@ function renderFlujo() {
           const hRet = m.facturado ? (m.retencion / m.facturado) * hFact : 0;
           const hRec = hFact - hRet;
           const hGas = (m.gasto / maxBar) * 100;
-          return `<div class="bar-group" title="${labelMes(k, true)}: recibido $${formatMoney(m.recibido)}${m.retencion ? ` · retención $${formatMoney(m.retencion)}` : ''} · gastos $${formatMoney(m.gasto)} · neto $${formatMoney(m.neto)}">
-            <div class="flujo-bar-val ${m.neto < 0 ? 'gasto-txt' : ''}">${m.neto < 0 ? '−' : ''}$${formatMoneyShort(Math.abs(m.neto))}</div>
+          return `<div class="bar-group" title="${labelMes(k, true)}: recibido $${formatMoney(m.recibido)}${m.retencion ? ` · retención $${formatMoney(m.retencion)}` : ''} · costos $${formatMoney(m.gasto)} · neto $${formatMoney(m.neto)}">
+            <div class="flujo-bar-val ${m.neto < 0 ? 'neg-txt' : ''}">${m.neto < 0 ? '−' : ''}$${formatMoneyShort(Math.abs(m.neto))}</div>
             <div class="bars flujo-bars">
               <div class="flujo-stack" style="height:${hFact}%">
                 ${m.retencion ? `<div class="flujo-seg-ret" style="height:${(hRet / hFact) * 100}%"></div>` : ''}
@@ -1249,7 +1249,7 @@ function renderFlujo() {
       <div class="chart-legend">
         <span><i style="background:var(--adjudicada)"></i>Recibido (neto)</span>
         ${totalRetencion ? '<span><i style="background:var(--seguimiento)"></i>Retención</span>' : ''}
-        ${totalGasto ? '<span><i style="background:var(--perdida)"></i>Gastos</span>' : ''}
+        ${totalGasto ? '<span><i style="background:var(--costo)"></i>Costos</span>' : ''}
       </div>
     </div>`;
 
@@ -1276,14 +1276,14 @@ function renderFlujo() {
       </div>` }));
     const filas = [...entradas, ...salidasMes].sort((a, b) => b.fecha.localeCompare(a.fecha)).map(x => x.html).join('');
     const partes = [`${m.n} pago${m.n === 1 ? '' : 's'}`];
-    if (m.nG) partes.push(`gastos $${formatMoneyShort(m.gasto)}`);
+    if (m.nG) partes.push(`costos $${formatMoneyShort(m.gasto)}`);
     if (m.retencion) partes.push(`ret. $${formatMoneyShort(m.retencion)}`);
     return `
       <div class="flujo-month">
         <div class="flujo-month-head">
           <h4>${labelMes(k, true)}</h4>
           <div class="flujo-month-tot">
-            <strong class="${m.neto < 0 ? 'gasto-txt' : ''}">${m.neto < 0 ? '−' : ''}$${formatMoney(Math.abs(m.neto))}</strong>
+            <strong class="${m.neto < 0 ? 'neg-txt' : ''}">${m.neto < 0 ? '−' : ''}$${formatMoney(Math.abs(m.neto))}</strong>
             <span>${partes.join(' · ')}</span>
           </div>
         </div>
@@ -1325,7 +1325,7 @@ function buildLineChart(chartKeys, meses, labelMes) {
 
   return `
     <div class="insight-card flujo-line-card">
-      <h3>Flujo neto acumulado <span class="line-total ${acc < 0 ? 'gasto-txt' : ''}">${sign(acc)}</span></h3>
+      <h3>Flujo neto acumulado <span class="line-total ${acc < 0 ? 'neg-txt' : ''}">${sign(acc)}</span></h3>
       <div class="line-chart-wrap">
         <svg class="line-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img">
           <defs>
@@ -1438,16 +1438,16 @@ function renderGastosHTML() {
 
   const kpis = `
     <div class="flujo-kpis">
-      <div class="flujo-kpi"><div class="label">Gastos este mes</div><div class="value gasto-txt">$${formatMoney(sum(delMes))}</div><div class="sub">${delMes.length} registro${delMes.length === 1 ? '' : 's'} · ${MESES_FULL[parseInt(mesActual.slice(5)) - 1]}${recMes.length ? ` · 🔁 $${formatMoneyShort(sum(recMes))} recurrentes` : ''}</div></div>
-      <div class="flujo-kpi"><div class="label">Gastos ${anioActual}</div><div class="value gasto-txt">$${formatMoney(sum(delAnio))}</div><div class="sub">${delAnio.length} registro${delAnio.length === 1 ? '' : 's'}</div></div>
-      <div class="flujo-kpi"><div class="label">Asignados a proyectos</div><div class="value">$${formatMoney(sum(asignados))}</div><div class="sub">${anioActual} · el resto son gastos generales</div></div>
+      <div class="flujo-kpi"><div class="label">Costos este mes</div><div class="value gasto-txt">$${formatMoney(sum(delMes))}</div><div class="sub">${delMes.length} registro${delMes.length === 1 ? '' : 's'} · ${MESES_FULL[parseInt(mesActual.slice(5)) - 1]}${recMes.length ? ` · 🔁 $${formatMoneyShort(sum(recMes))} recurrentes` : ''}</div></div>
+      <div class="flujo-kpi"><div class="label">Costos ${anioActual}</div><div class="value gasto-txt">$${formatMoney(sum(delAnio))}</div><div class="sub">${delAnio.length} registro${delAnio.length === 1 ? '' : 's'}</div></div>
+      <div class="flujo-kpi"><div class="label">Asignados a proyectos</div><div class="value">$${formatMoney(sum(asignados))}</div><div class="sub">${anioActual} · el resto son costos generales</div></div>
       <div class="flujo-kpi"><div class="label">Generales</div><div class="value">$${formatMoney(sum(delAnio) - sum(asignados))}</div><div class="sub">${anioActual} · sin proyecto</div></div>
     </div>`;
 
   const v = (k, def = '') => esc(g0 ? (g0[k] ?? def) : def);
   const form = `
     <div class="insight-card gasto-form" id="gasto-form">
-      <h3>${g0 ? 'Editar gasto' : 'Registrar gasto'}</h3>
+      <h3>${g0 ? 'Editar costo' : 'Registrar costo'}</h3>
       <div class="gasto-grid">
         <label><span id="g-fecha-label">Fecha</span><input type="date" id="g-fecha" value="${v('Fecha', hoyStr)}"></label>
         <label>Valor<input type="number" id="g-valor" placeholder="0" value="${v('Valor')}"></label>
@@ -1462,7 +1462,7 @@ function renderGastosHTML() {
       <div class="gasto-actions">
         ${g0 ? '<button class="btn btn-secondary" data-gasto="cancelar">Cancelar</button><button class="btn btn-danger" data-gasto="eliminar">Eliminar</button>' : ''}
         ${g0 && recurrenteActivo(g0) ? '<button class="btn btn-secondary" data-gasto="terminar" title="Deja de repetirse desde el próximo mes">⏹ Terminar este mes</button>' : ''}
-        <button class="btn btn-primary" data-gasto="guardar">${g0 ? 'Guardar cambios' : '＋ Agregar gasto'}</button>
+        <button class="btn btn-primary" data-gasto="guardar">${g0 ? 'Guardar cambios' : '＋ Agregar costo'}</button>
       </div>
     </div>`;
 
@@ -1479,7 +1479,7 @@ function renderGastosHTML() {
           <span class="gasto-cat-nombre">${esc(c)}</span>
           <span class="gasto-cat-barra"><i style="width:${(val / maxCat) * 100}%"></i></span>
           <span class="gasto-cat-valor">$${formatMoneyShort(val)}</span>
-        </div>`).join('') : '<p class="gasto-vacio">Aún no hay gastos este año.</p>'}
+        </div>`).join('') : '<p class="gasto-vacio">Aún no hay costos este año.</p>'}
     </div>`;
 
   // Gastos recurrentes: activos primero
@@ -1491,7 +1491,7 @@ function renderGastosHTML() {
       <h3>🔁 Recurrentes <span class="card-hint">$${formatMoney(totalRecActivo)} / mes activos</span></h3>
       ${recurrentes.map(g => `
         <div class="gasto-rec-row ${recurrenteActivo(g) ? '' : 'terminado'} ${g._id === gastoEditId ? 'editando' : ''}" data-gasto-id="${esc(g._id)}" title="Clic para editar">
-          <span class="gasto-rec-nombre">${esc(g['Descripción'] || g['Categoría'] || 'Gasto')}</span>
+          <span class="gasto-rec-nombre">${esc(g['Descripción'] || g['Categoría'] || 'Costo')}</span>
           <span class="gasto-rec-desde">${recurrenteActivo(g) ? `desde ${labelYM(mesDe(g.Fecha))}${g.Hasta ? ` · hasta ${labelYM(g.Hasta)}` : ''}` : `terminado en ${labelYM(g.Hasta)}`}</span>
           <strong class="gasto-txt">$${formatMoney(valorGasto(g))}</strong>
         </div>`).join('')}
@@ -1508,12 +1508,12 @@ function renderGastosHTML() {
       <div class="flujo-month">
         <div class="flujo-month-head">
           <h4>${labelMes(k)}</h4>
-          <div class="flujo-month-tot"><strong class="gasto-txt">$${formatMoney(sum(items))}</strong><span>${items.length} gasto${items.length === 1 ? '' : 's'}</span></div>
+          <div class="flujo-month-tot"><strong class="gasto-txt">$${formatMoney(sum(items))}</strong><span>${items.length} costo${items.length === 1 ? '' : 's'}</span></div>
         </div>
         <div class="flujo-rows">${items.map(g => `
-          <div class="flujo-row gasto-row ${g._id === gastoEditId ? 'editando' : ''}" data-gasto-id="${esc(g._id)}" title="${g._base ? 'Gasto recurrente: clic para editar o terminar' : 'Clic para editar'}">
+          <div class="flujo-row gasto-row ${g._id === gastoEditId ? 'editando' : ''}" data-gasto-id="${esc(g._id)}" title="${g._base ? 'Costo recurrente: clic para editar o terminar' : 'Clic para editar'}">
             <span class="flujo-fecha">${formatDate(g.Fecha)}</span>
-            <span class="flujo-proy">${g._base ? '<span class="rec-badge" title="Se repite cada mes">🔁</span> ' : ''}${esc(g['Descripción'] || g['Categoría'] || 'Gasto')}
+            <span class="flujo-proy">${g._base ? '<span class="rec-badge" title="Se repite cada mes">🔁</span> ' : ''}${esc(g['Descripción'] || g['Categoría'] || 'Costo')}
               <span class="flujo-concepto">· ${esc(g['Categoría'] || 'Otros')}${g.ProyectoId ? ` · ${esc(nombreProyecto(g.ProyectoId) || 'proyecto eliminado')}` : ''}${g.Proveedor ? ` · ${esc(g.Proveedor)}` : ''}</span></span>
             <span class="flujo-monto"><strong class="gasto-txt">−$${formatMoney(valorGasto(g))}</strong></span>
           </div>`).join('')}
@@ -1527,18 +1527,18 @@ function renderGastosHTML() {
         <option value="">Todos los meses</option>
         ${meses.map(k => `<option value="${k}" ${k === gastosMes ? 'selected' : ''}>${labelMes(k)}</option>`).join('')}
       </select>
-      <button class="btn btn-secondary" data-gasto="exportar" title="Descargar los gastos en CSV">⬇ Exportar gastos</button>
+      <button class="btn btn-secondary" data-gasto="exportar" title="Descargar los costos en CSV">⬇ Exportar costos</button>
     </div>`;
 
   gastosView.innerHTML = kpis + `<div class="gastos-top">${form}<div class="gastos-lado">${categorias}${tarjetaRec}</div></div>` + toolbar
-    + `<div class="flujo-detalle">${listado || '<div class="empty-state"><div class="icon">🧾</div><p>Aún no hay gastos registrados.</p></div>'}</div>`;
+    + `<div class="flujo-detalle">${listado || '<div class="empty-state"><div class="icon">🧾</div><p>Aún no hay costos registrados.</p></div>'}</div>`;
 }
 
 function guardarGasto() {
   const valorG = numStr($('#g-valor').value);
   const fecha = $('#g-fecha').value;
-  if (!parseFloat(valorG)) { toast('Indica el valor del gasto', true); $('#g-valor').focus(); return; }
-  if (!isoDate(fecha)) { toast('Indica la fecha del gasto', true); $('#g-fecha').focus(); return; }
+  if (!parseFloat(valorG)) { toast('Indica el valor del costo', true); $('#g-valor').focus(); return; }
+  if (!isoDate(fecha)) { toast('Indica la fecha del costo', true); $('#g-fecha').focus(); return; }
   const rec = $('#g-recurrente').checked;
   const hasta = rec ? $('#g-hasta').value : '';
   if (hasta && hasta < mesDe(fecha)) { toast('"Hasta" no puede ser antes del primer mes', true); $('#g-hasta').focus(); return; }
@@ -1553,8 +1553,8 @@ function guardarGasto() {
     Hasta: hasta
   };
   const i = gastoEditId ? gastos.findIndex(g => g._id === gastoEditId) : -1;
-  if (i >= 0) { gastos[i] = { ...gastos[i], ...campos }; toast('Gasto actualizado'); }
-  else { gastos.push({ _id: nuevoIdGasto(), ...campos }); toast('Gasto registrado'); }
+  if (i >= 0) { gastos[i] = { ...gastos[i], ...campos }; toast('Costo actualizado'); }
+  else { gastos.push({ _id: nuevoIdGasto(), ...campos }); toast('Costo registrado'); }
   gastoEditId = null;
   limpiarFormGasto = true;
   saveGastos();
@@ -1576,19 +1576,19 @@ function terminarGasto() {
 function eliminarGasto() {
   const g = gastos.find(x => x._id === gastoEditId);
   const msg = g && esRecurrente(g)
-    ? 'Este gasto se repite cada mes. Eliminarlo también lo quita de los meses anteriores.\n\nSi solo quieres que deje de repetirse, usa "Terminar este mes".\n\n¿Eliminarlo de todas formas?'
-    : '¿Eliminar este gasto?';
+    ? 'Este costo se repite cada mes. Eliminarlo también lo quita de los meses anteriores.\n\nSi solo quieres que deje de repetirse, usa "Terminar este mes".\n\n¿Eliminarlo de todas formas?'
+    : '¿Eliminar este costo?';
   if (!gastoEditId || !confirm(msg)) return;
   gastos = gastos.filter(g => g._id !== gastoEditId);
   gastoEditId = null;
   limpiarFormGasto = true;
   saveGastos();
   render();
-  toast('Gasto eliminado');
+  toast('Costo eliminado');
 }
 
 function exportGastosCSV() {
-  if (!gastos.length) { toast('No hay gastos para exportar', true); return; }
+  if (!gastos.length) { toast('No hay costos para exportar', true); return; }
   // Una fila por gasto y mes (los recurrentes salen en cada mes que cuentan)
   const cols = ['Fecha', 'Valor', 'Categoría', 'Descripción', 'Proveedor', 'Proyecto', 'Recurrente', 'Clave'];
   const lines = [cols.map(csvField).join(',')];
@@ -1602,7 +1602,7 @@ function exportGastosCSV() {
   a.download = `gastos_${hoy()}.csv`;
   a.click();
   URL.revokeObjectURL(url);
-  toast('Gastos exportados');
+  toast('Costos exportados');
 }
 
 function bindGastos() {
@@ -2211,12 +2211,12 @@ function importRegistros(textos) {
     } else if (r.registro === 'cuenta_de_cobro') {
       if (!numStr(r.valor)) { it.error = 'La cuenta de cobro no tiene valor'; return; }
       it.kind = 'cc';
-    } else if (r.registro === 'gasto') {
-      if (!numStr(r.valor) || !isoDate(r.fecha)) { it.error = 'El gasto necesita valor y fecha (AAAA-MM-DD)'; return; }
+    } else if (r.registro === 'gasto' || r.registro === 'costo') {
+      if (!numStr(r.valor) || !isoDate(r.fecha)) { it.error = 'El costo necesita valor y fecha (AAAA-MM-DD)'; return; }
       it.kind = 'gasto';
       it.gIdx = r.clave ? gastos.findIndex(g => g.Clave === r.clave) : -1;
     } else {
-      it.error = 'Tipo de registro desconocido (se espera "cotizacion", "cuenta_de_cobro" o "gasto")';
+      it.error = 'Tipo de registro desconocido (se espera "cotizacion", "cuenta_de_cobro" o "costo")';
     }
   });
   // Cuentas y gastos se enlazan a su cotización por clave: en la nube o en este mismo lote
@@ -2265,7 +2265,7 @@ function renderImport() {
         : `<label class="import-pick">${it.kind === 'gasto' ? 'Asignar a un proyecto (opcional):' : 'Escoge el proyecto:'}
             <select data-n="${n}"><option value="">${it.kind === 'gasto' ? 'General (sin proyecto)' : '— Sin asignar (se omite) —'}</option>${opts}</select></label>`;
     if (it.kind === 'gasto') {
-      return `<div class="import-item"><strong>🧾 ${esc(r.descripcion || r.categoria || 'Gasto')} · −$${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
+      return `<div class="import-item"><strong>🧾 ${esc(r.descripcion || r.categoria || 'Costo')} · −$${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
         <span>Gasto${r.recurrente ? ' 🔁 cada mes' + (r.hasta ? ' hasta ' + esc(r.hasta) : '') : ''} · ${it.gIdx >= 0 ? 'Se actualiza' : 'Se crea'} · ${formatDate(r.fecha)} · ${esc(CATEGORIAS_GASTO.find(c => normTxt(c) === normTxt(r.categoria)) || 'Otros')}${r.proveedor ? ' · ' + esc(r.proveedor) : ''}</span>${destino}</div>`;
     }
     return `<div class="import-item"><strong>💰 ${esc(r.concepto || 'Cuenta de cobro')} · $${formatMoney(parseFloat(numStr(r.valor)) || 0)}</strong>
@@ -2379,7 +2379,7 @@ function applyImport() {
   if (creadas) partes.push(`${creadas} cotización(es) creada(s)`);
   if (actualizadas) partes.push(`${actualizadas} actualizada(s)`);
   if (cuentas) partes.push(`${cuentas} cuenta(s) de cobro`);
-  if (nGastos) partes.push(`${nGastos} gasto(s)`);
+  if (nGastos) partes.push(`${nGastos} costo(s)`);
   if (omitidas) partes.push(`${omitidas} omitido(s)`);
   toast(partes.join(' · ') || 'Nada que importar', !creadas && !actualizadas && !cuentas && !nGastos);
 }

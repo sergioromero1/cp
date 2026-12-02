@@ -18,6 +18,7 @@
   --seguimiento: #fdcb6e;
   --adjudicada: #00b894;
   --perdida: #d63031;
+  --costo: #8b8fa3;
   --desistida: #b07aa1;
   --warn: #e17055;
   --header-accent: #1e1b3a;
@@ -1734,7 +1735,8 @@ body.signed-in .user-chip { display: flex; }
    Vista Gastos (y salidas en Flujo de caja / margen en Cobros)
    ═════════════════════════════════════════════ */
 .gastos-view { padding: 1.25rem 2rem 2rem; }
-.gasto-txt { color: var(--perdida) !important; }
+.gasto-txt { color: var(--text-primary) !important; }
+.neg-txt { color: var(--perdida) !important; }
 .gastos-top { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; margin-bottom: 1rem; }
 .gasto-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
 .gasto-grid label { display: flex; flex-direction: column; gap: .3rem; font-size: .72rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .04em; min-width: 0; }
@@ -1744,16 +1746,16 @@ body.signed-in .user-chip { display: flex; }
 .gasto-cat { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr) auto; align-items: center; gap: .6rem; font-size: .8rem; padding: .3rem 0; }
 .gasto-cat-nombre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
 .gasto-cat-barra { height: 8px; background: var(--bg-secondary); border-radius: 4px; overflow: hidden; }
-.gasto-cat-barra i { display: block; height: 100%; background: var(--perdida); border-radius: 4px; }
+.gasto-cat-barra i { display: block; height: 100%; background: var(--costo); border-radius: 4px; }
 .gasto-cat-valor { font-weight: 700; white-space: nowrap; }
 .gasto-vacio { color: var(--text-muted); font-size: .85rem; }
 .gasto-row { cursor: pointer; }
 .gasto-row.editando { background: var(--bg-hover); outline: 1px solid var(--accent-light); }
 .gastos-view .cobro-toolbar { display: flex; gap: .75rem; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; }
 .flujo-bars { display: flex; align-items: flex-end; justify-content: center; gap: 3px; }
-.flujo-gasto { width: 14px; background: var(--perdida); border-radius: 4px 4px 0 0; min-height: 2px; opacity: .85; }
+.flujo-gasto { width: 14px; background: var(--costo); border-radius: 4px 4px 0 0; min-height: 2px; opacity: .85; }
 .line-chart .line-cero { stroke: var(--text-muted); stroke-dasharray: 4 4; stroke-width: 1; }
-.saldo.gasto { background: rgba(214,48,49,0.12); color: var(--perdida); }
+.saldo.gasto { background: var(--bg-hover); color: var(--text-secondary); }
 .saldo.margen { background: rgba(0,184,148,0.14); color: var(--adjudicada); }
 .saldo.margen.negativo { background: rgba(214,48,49,0.12); color: var(--perdida); }
 .tab-corto { display: none; }

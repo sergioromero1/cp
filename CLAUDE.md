@@ -29,7 +29,8 @@ más los gastos de la empresa (generales o por proyecto) para ver el flujo neto 
   navegador integrado cuando el usuario dice "agrega a CotizaTrack". Nada se guarda hasta **Aplicar**.
   Una cotización se identifica por `Clave`; reimportarla actualiza el mismo registro y conserva los hitos
   ya remitidos o pagados. Importar una cuenta de cobro marca el hito como remitido y el proyecto como Adjudicado.
-- **Gastos**: colección aparte `users/{uid}/gastos/{id}` con Fecha, Valor, Categoría, Descripción, Proveedor,
+- **Gastos** (en la interfaz se llaman **Costos** y no van en rojo; el código y los datos siguen como `gastos`.
+  Más adelante se separarán gastos y costos): colección aparte `users/{uid}/gastos/{id}` con Fecha, Valor, Categoría, Descripción, Proveedor,
   ProyectoId (el `_id` de la cotización; vacío = gasto general) y Clave opcional (evita duplicar al reimportar).
   **Recurrentes**: `Recurrente: 'mensual'` y `Hasta: 'AAAA-MM'` (vacío = sin fin). Se guardan una sola vez y
   `gastosVista()` los expande en una ocurrencia por mes (mismo día, ajustado a meses cortos) desde `Fecha` hasta
